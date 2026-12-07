@@ -19,6 +19,7 @@ class MainActivity : Activity() {
     private lateinit var root: LinearLayout
     private val worker = Executors.newSingleThreadExecutor()
     private var source: File? = null
+    private var installedPackage: String? = null
     private var busy = false
     private var selectedExport: File? = null
     private val importCode = 101
@@ -28,8 +29,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,24,24,24) }
         setContentView(ScrollView(this).apply { addView(root) })
-        root.addView(TextView(this).apply { text = "MultiAPK 0.1 · Alfa"; textSize = 26f })
-        root.addView(TextView(this).apply { text = "Solo aplicaciones propias o autorizadas. Sin publicidad ni conexión del clonador a internet. APK individuales." })
+        root.addView(TextView(this).apply { text = "MultiAPK 0.2 · Alfa"; textSize = 26f })
+        root.addView(TextView(this).apply { text = "Solo aplicaciones propias o autorizadas. Sin publicidad ni conexión del clonador a internet. APK individuales y divisiones de configuración." })
         button("Importar APK") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
@@ -69,10 +70,16 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this).setTitle("Aplicación original").setItems(apps.map { "${it.loadLabel(pm)} · ${it.packageName}" }.toTypedArray()) { _, i ->
             val app = apps[i]
             source = null
-            if (!app.splitSourceDirs.isNullOrEmpty()) { status.text = "Esta aplicación contiene APK divididas. V1 no las admite."; return@setItems }
+            installedPackage = null
+            val files = app.splitSourceDirs.orEmpty().map(::File)
+            if (files.any { !it.name.startsWith("split_config.") }) {
+                status.text = "Módulos dinámicos todavía no admitidos."
+                return@setItems
+            }
             source = File(app.sourceDir)
+            installedPackage = app.packageName
             label.setText("${app.loadLabel(pm)} · Copia")
-            status.text = "Seleccionada: ${app.packageName}"
+            status.text = "Seleccionada: ${app.packageName} · ${files.size + 1} archivos APK"
         }.show()
     }
     @Deprecated("Activity result API used to keep V1 minimal")
@@ -82,6 +89,7 @@ class MainActivity : Activity() {
         val uri = data?.data ?: return
         if (requestCode == importCode) {
             source = null
+            installedPackage = null
             work("Importando APK…") {
                 val file = File.createTempFile("source-", ".apk", cacheDir)
                 try {
@@ -115,12 +123,13 @@ class MainActivity : Activity() {
         val file = source ?: run { status.text = "Selecciona la APK original primero."; return }
         val number = slot.text.toString().toIntOrNull()
         val title = label.text.toString().trim()
+        val selectedPackage = installedPackage
         if (number == null || number <= 0 || title.isBlank()) { status.text = "Indica nombre y número válido."; return }
         AlertDialog.Builder(this).setTitle("Crear copia")
             .setMessage("Confirma que tienes autorización para modificar esta APK. Se firmará con una clave local distinta; algunos servicios pueden no funcionar.")
             .setNegativeButton("Cancelar", null).setPositiveButton("Crear") { _, _ ->
-                work("Reescribiendo y firmando…") {
-                    val result = CloneEngine(this).clone(file, number, title)
+                work("Preparando archivos, reescribiendo y firmando…") {
+                    val result = CloneEngine(this).clone(file, number, title, selectedPackage)
                     "APK creada y firma verificada: ${result.packageName}. Abre Mis APK para instalar."
                 }
             }.show()
