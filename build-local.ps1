@@ -7,10 +7,9 @@ if (-not $env:ANDROID_HOME) {
 if (-not (Test-Path (Join-Path $env:ANDROID_HOME 'platforms\android-35\android.jar'))) {
   throw "Falta Android SDK Platform 35 en $env:ANDROID_HOME. Instalala desde SDK Manager."
 }
-if (-not $env:JAVA_HOME) {
-  $jbr = Join-Path $env:ProgramFiles 'Android\Android Studio\jbr'
-  if (Test-Path (Join-Path $jbr 'bin\java.exe')) { $env:JAVA_HOME = $jbr }
-}
+$portable = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'MultiAPK\Java17') -Directory -ErrorAction SilentlyContinue | Where-Object { Test-Path (Join-Path $_.FullName 'bin\javac.exe') } | Select-Object -First 1
+if ($portable) { $env:JAVA_HOME = $portable.FullName }
+if (-not $env:JAVA_HOME) { throw 'Configura JAVA_HOME con un JDK 17 o 21.' }
 if ($env:JAVA_HOME) { $env:PATH = "$env:JAVA_HOME\bin;$env:PATH" }
 & java -version
 if ($LASTEXITCODE -ne 0) { throw 'Se requiere JDK 17 o 21.' }
@@ -26,7 +25,20 @@ if (-not (Test-Path $gradle)) {
   $url = "https://services.gradle.org/distributions/gradle-$version-bin.zip"
   $zip = Join-Path $boot "gradle-$version-bin.zip"
   Invoke-WebRequest -UseBasicParsing $url -OutFile $zip
-  $expected = (Invoke-WebRequest -UseBasicParsing "$url.sha256").Content.Trim()
+  $response = (Invoke-WebRequest -UseBasicParsing "$url.sha256").Content
+  if ($response -is [byte[]]) { $response = [System.Text.Encoding]::UTF8.GetString($response) }
+  $expected = ([string]$response).Trim()
+  if ($expected -notmatch '^[0-9a-fA-F]{64}
+  if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'SHA256 de Gradle no coincide.' }
+  Expand-Archive $zip -DestinationPath $boot -Force
+  Remove-Item $zip
+}
+& $gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+if ($LASTEXITCODE -ne 0) { throw 'Compilacion o pruebas fallidas. Comparte el error completo.' }
+$apk = Join-Path $PSScriptRoot 'app\build\outputs\apk\debug\app-debug.apk'
+if (-not (Test-Path $apk)) { throw 'APK no encontrada.' }
+Write-Host "APK: $apk"
+) { throw 'Checksum de Gradle invalido.' }
   if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected) { throw 'SHA256 de Gradle no coincide.' }
   Expand-Archive $zip -DestinationPath $boot -Force
   Remove-Item $zip
