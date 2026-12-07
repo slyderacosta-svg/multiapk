@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import com.android.apksig.ApkSigner
 import com.android.apksig.ApkVerifier
 import com.reandroid.apk.ApkModule
+import com.reandroid.apk.ApkBundle
 import com.reandroid.arsc.value.ValueType
 import java.io.File
 import java.security.KeyPairGenerator
@@ -35,10 +36,19 @@ class CloneEngine(private val context: Context) {
     }
 
     @Suppress("DEPRECATION")
-    fun clone(source: File, slot: Int, label: String): Result {
+    fun clone(source: File, slot: Int, label: String, installedPackage: String? = null): Result {
         require(label.isNotBlank() && label.length <= 80) { "Nombre de copia inválido." }
         val pm = context.packageManager
-        val info = pm.getPackageArchiveInfo(source.absolutePath, 0) ?: error("APK no reconocida.")
+        val info = if (installedPackage != null) pm.getPackageInfo(installedPackage, 0)
+            else pm.getPackageArchiveInfo(source.absolutePath, 0) ?: error("APK no reconocida.")
+        val app = info.applicationInfo ?: error("Información de aplicación no disponible.")
+        val splits = if (installedPackage == null) emptyList() else {
+            require(File(app.sourceDir) == source) { "La aplicación cambió. Selecciónala de nuevo." }
+            app.splitSourceDirs.orEmpty().map(::File)
+        }
+        require(splits.all { it.name.startsWith("split_config.") && it.isFile && it.canRead() }) {
+            "La aplicación tiene módulos dinámicos o archivos no accesibles; todavía no se admiten."
+        }
         val original = info.packageName
         require(original != context.packageName && !original.contains(".multiapk.c")) { "Selecciona la aplicación original, no MultiAPK ni una copia." }
         require(info.applicationInfo != null && info.applicationInfo!!.targetSdkVersion >= 24) { "APK antigua no admitida en V1." }
@@ -51,7 +61,20 @@ class CloneEngine(private val context: Context) {
             ZipFile(source).use { zip ->
                 require(zip.getEntry("classes.dex") != null) { "No es una APK base completa." }
             }
-            ApkModule.loadApkFile(source).use { module ->
+            ApkBundle().use { bundle ->
+                val module = if (splits.isEmpty()) ApkModule.loadApkFile(source) else {
+                    bundle.addModule(ApkModule.loadApkFile(source, "base"))
+                    splits.forEachIndexed { index, split ->
+                        val part = ApkModule.loadApkFile(split, "config_$index")
+                        bundle.addModule(part)
+                        require(part.getAndroidManifest().isSplit) { "Archivo de configuración inválido." }
+                    }
+                    require(bundle.countModules() == splits.size + 1 && bundle.getBaseModule() != null) {
+                        "Conjunto de APK incompleto."
+                    }
+                    bundle.mergeModules(false)
+                }
+                module.use { module ->
                 val manifest = module.getAndroidManifest()
                 require(!manifest.isSplit) { "APK dividida: no admitida en V1." }
                 val attrs = manifest.recursiveAttributes()
@@ -97,6 +120,7 @@ class CloneEngine(private val context: Context) {
                 }
                 module.setApkSignatureBlock(null)
                 module.writeApk(scratch)
+                }
             }
             ApkSigner.Builder(listOf(signer()))
                 .setInputApk(scratch).setOutputApk(signed)
