@@ -5,8 +5,8 @@ import java.util.zip.ZipInputStream
 import org.json.JSONObject
 object SuiteArchive{
     const val MAX_IMAGE=25L*1024*1024
-    private const val MAX_TOTAL=256L*1024*1024
-    private const val MAX_METADATA=4L*1024*1024
+    const val MAX_TOTAL=256L*1024*1024
+    const val MAX_METADATA=4L*1024*1024
     data class Capture(val file:File,val sha:String,val reference:JSONObject)
     data class Restored(val captures:List<Capture>,val baseline:ByteArray?)
     fun copyLimited(input:InputStream,out:OutputStream,limit:Long):Long{

@@ -91,7 +91,7 @@ class ReplayActivity:Activity(){
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode in 103..105){
-            if(resultCode==RESULT_OK&&!busy)data?.data?.let{uri->when(requestCode){103->importBaseline(uri);104->exportBackup(uri);105->importBackup(uri)}}
+            if(resultCode==RESULT_OK&&!busy)data?.data?.let{uri->when(requestCode){103->importBaseline(uri);104->exportBackup(uri);105->importBackup(uri);else->Unit}}
             return
         }
         if(requestCode==102){
@@ -236,19 +236,25 @@ class ReplayActivity:Activity(){
         worker.execute{
             try{
                 val metadata=JSONArray()
+                var bytesTotal=0L
                 contentResolver.openOutputStream(uri,"wt")?.use{out->
                     java.util.zip.ZipOutputStream(out).use{zip->
                         for((i,src) in selected.withIndex()){
                             val hash=digest(src);val name="capture_${i+1}.img"
                             zip.putNextEntry(java.util.zip.ZipEntry(name))
-                            contentResolver.openInputStream(src)?.use{SuiteArchive.copyLimited(it,zip,SuiteArchive.MAX_IMAGE)}?:error("Captura no disponible")
+                            bytesTotal+=contentResolver.openInputStream(src)?.use{SuiteArchive.copyLimited(it,zip,minOf(SuiteArchive.MAX_IMAGE,SuiteArchive.MAX_TOTAL-bytesTotal))}?:error("Captura no disponible")
                             zip.closeEntry()
                             metadata.put(JSONObject().put("name",name).put("sha256",hash).put("reference",reference(hash)))
                         }
                         val manifest=JSONObject().put("format",1).put("captures",metadata)
-                        zip.putNextEntry(java.util.zip.ZipEntry("manifest.json"));zip.write(manifest.toString().toByteArray(Charsets.UTF_8));zip.closeEntry()
+                        val manifestBytes=manifest.toString().toByteArray(Charsets.UTF_8)
+                        require(bytesTotal+manifestBytes.size<=SuiteArchive.MAX_TOTAL)
+                        zip.putNextEntry(java.util.zip.ZipEntry("manifest.json"));zip.write(manifestBytes);zip.closeEntry()
+                        bytesTotal+=manifestBytes.size
                         if(reportFile.baseFile.exists()){
-                            zip.putNextEntry(java.util.zip.ZipEntry("baseline.json"));zip.write(reportFile.readFully());zip.closeEntry()
+                            val reportBytes=reportFile.readFully()
+                            require(reportBytes.size<=SuiteArchive.MAX_METADATA&&bytesTotal+reportBytes.size<=SuiteArchive.MAX_TOTAL){"Informe demasiado grande para respaldo"}
+                            zip.putNextEntry(java.util.zip.ZipEntry("baseline.json"));zip.write(reportBytes);zip.closeEntry()
                         }
                     }
                 }?:error("No se pudo escribir respaldo")
