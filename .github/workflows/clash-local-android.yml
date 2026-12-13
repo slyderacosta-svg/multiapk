@@ -18,7 +18,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -31,7 +30,21 @@ jobs:
           python clash-local-app/prepare_onnx.py
           curl -fL --retry 3 https://raw.githubusercontent.com/Pbatch/ClashRoyaleBuildABot/e608fa5a4940b5d3096992fe44057e69584dc858/LICENSE.md -o clash-local-app/app/src/main/assets/BUILDABOT-LICENSE.txt
       - name: Install Android SDK
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          manager="$sdk/cmdline-tools/16.0/bin/sdkmanager"
+          if [ ! -x "$manager" ]; then
+            manager="$(find "$sdk/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+          fi
+          test -x "$manager"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          if [ ! -f "$sdk/platforms/android-35/android.jar" ] || [ ! -d "$sdk/build-tools/35.0.0" ]; then
+            "$manager" --sdk_root="$sdk" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          test -f "$sdk/platforms/android-35/android.jar"
       - name: Test and build APK
         working-directory: clash-local-app
         run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug

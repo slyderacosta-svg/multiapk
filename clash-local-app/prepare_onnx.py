@@ -3,7 +3,7 @@ import numpy as np
 import onnxruntime as ort
 root=pathlib.Path(__file__).parent/'app/src/main/assets'
 root.mkdir(parents=True,exist_ok=True)
-revision='4a4e4ffc5ec87b94f6fff85c33b0e2cd1dce70cb'
+revision='4a4e4ff'
 base=f'https://huggingface.co/PBatch23888/clashroyale/resolve/{revision}/'
 specs={
 'units_tiles':((1,489,368,3),{'tile_probs':(1,220,64,36),'foot_offsets':(1,2,64,36)}),
