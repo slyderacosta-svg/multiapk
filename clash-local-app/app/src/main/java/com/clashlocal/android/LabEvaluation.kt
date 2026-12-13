@@ -29,9 +29,14 @@ object LabEvaluation{
     fun evaluate(report:JSONObject):JSONObject{
         var expected=0;var correct=0;var missing=0;var wrong=0
         var auditCount=0;var auditDiff=0;var adaptiveMs=0L;var exhaustiveMs=0L
+        var completeUnits=0;var partialUnits=0;var tp=0;var fp=0;var fn=0
         val perField=JSONObject()
         for(k in keys)perField.put(k,JSONObject().put("labeled",0).put("correct",0).put("missing",0).put("wrong",0))
         for(s in samples(report)){
+            val u=s.optJSONObject("unit_review")
+            if(u!=null&&u.optBoolean("labeled")){
+                if(u.optBoolean("complete")){completeUnits++;tp+=u.optInt("matched");fp+=u.optInt("unmatched_predictions");fn+=u.optInt("unmatched_labels")}else partialUnits++
+            }
             val a=s.optJSONObject("hud_audit")
             if(a!=null){auditCount++;if(!a.optBoolean("hud_equal"))auditDiff++;adaptiveMs+=a.optLong("adaptive_ms");exhaustiveMs+=a.optLong("exhaustive_ms")}
             val ref=s.optJSONObject("manual_reference")?:continue
@@ -49,6 +54,10 @@ object LabEvaluation{
             .put("accuracy",if(expected==0)JSONObject.NULL else correct.toDouble()/expected)
             .put("per_field",perField).put("audit_samples",auditCount).put("audit_differing_samples",auditDiff)
             .put("adaptive_total_ms",adaptiveMs).put("exhaustive_total_ms",exhaustiveMs)
+            .put("unit_annotation_review",JSONObject().put("complete_samples",completeUnits).put("partial_samples",partialUnits)
+                .put("matched",tp).put("unmatched_predictions",fp).put("unmatched_labels",fn)
+                .put("approx_precision",if(completeUnits>0&&tp+fp>0)tp.toDouble()/(tp+fp) else JSONObject.NULL)
+                .put("approx_recall",if(completeUnits>0&&tp+fn>0)tp.toDouble()/(tp+fn) else JSONObject.NULL))
     }
     fun compare(base:JSONObject,current:JSONObject):JSONObject{
         val before=samples(base).filter{it.optString("sha256").matches(Regex("[a-f0-9]{64}"))}.associateBy{it.optString("sha256")}

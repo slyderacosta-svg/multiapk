@@ -6,8 +6,8 @@ android {
         applicationId = "com.clashlocal.android"
         minSdk = 30
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.4.0"
+        versionCode = 11
+        versionName = "0.5.0"
         ndk { abiFilters += listOf("arm64-v8a","x86_64") }
     }
     signingConfigs {

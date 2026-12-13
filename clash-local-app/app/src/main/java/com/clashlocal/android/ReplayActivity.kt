@@ -49,7 +49,7 @@ class ReplayActivity:Activity(){
         sc.requestApplyInsets()
         fun text(s:String,size:Float=16f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE);setPadding(0,10,0,10);root.addView(this)}
         fun button(s:String,act:()->Unit){root.addView(Button(this).apply{text=s;setOnClickListener{act()}})}
-        text("CLASH LOCAL 0.4.0",28f);text("Laboratorio visual · 100 % local")
+        text("CLASH LOCAL 0.5.0",28f);text("Laboratorio visual · 100 % local")
         text("Importa una captura original de una partida o repetición. Esta versión no controla el juego.")
         tall=CheckBox(this).apply{text="Pantalla alta (detección por formato; editable)";isChecked=true;setTextColor(Color.WHITE);root.addView(this)}
         text("Tipo de captura")
@@ -73,6 +73,8 @@ class ReplayActivity:Activity(){
         navButton("Anterior",-1);navButton("Siguiente",1);root.addView(nav)
         button("Reabrir conjunto guardado"){if(!busy){queue=emptyList();restoreQueue();queueIndex=0;if(queue.isNotEmpty())loadSelected() else batchInfo.text="No hay conjunto guardado"}}
         button("Anotar referencia de esta captura"){annotateCurrent()}
+        button("Revisar cartas con recortes"){reviewCards()}
+        button("Etiquetar tropas sobre captura"){reviewUnits()}
         button("Analizar conjunto completo"){startBatch()}
         button("Importar informe anterior para comparar"){if(!busy)startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE),103)}
         button("Exportar respaldo de pruebas ZIP"){if(!busy)requestBackup()}
@@ -205,11 +207,59 @@ class ReplayActivity:Activity(){
         android.app.AlertDialog.Builder(this).setTitle("Referencia manual · no modifica predicción")
             .setView(scroll).setNegativeButton("Cancelar",null)
             .setPositiveButton("Guardar"){_,_->
-                val obj=JSONObject()
-                fields.forEachIndexed{i,f->val value=f.text.toString().trim();if(value.isNotEmpty())obj.put(keys[i],value)}
+                val obj=reference(hash)
+                fields.forEachIndexed{i,f->val value=f.text.toString().trim();if(value.isNotEmpty())obj.put(keys[i],value) else obj.remove(keys[i])}
                 annotations.edit().putString(hash,obj.toString()).apply()
                 batchInfo.text="Referencia guardada. Se incluirá al analizar el conjunto de nuevo."
             }.show()
+    }
+    private fun reviewCards(){
+        val hash=currentHash;val r=last;val bitmap=current
+        if(busy||hash==null||r==null||bitmap==null){status.text="Primero analiza una captura";return}
+        val saved=reference(hash)
+        val keys=listOf("card_1","card_2","card_3","card_4","next_card")
+        val labels=listOf("C1","C2","C3","C4","Sig.")
+        val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(20,8,20,8)}
+        val crops=mutableListOf<Bitmap>()
+        val fields=keys.mapIndexed{i,key->
+            val region=r.regions.firstOrNull{it.label==labels[i]}
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=android.view.Gravity.CENTER_VERTICAL}
+            if(region!=null){
+                val z=region.box
+                val x=(z[0]*bitmap.width.toLong()/368).toInt().coerceIn(0,bitmap.width-1)
+                val y=(z[1]*bitmap.height.toLong()/652).toInt().coerceIn(0,bitmap.height-1)
+                val right=((z[0]+z[2])*bitmap.width.toLong()/368).toInt().coerceIn(x+1,bitmap.width)
+                val bottom=((z[1]+z[3])*bitmap.height.toLong()/652).toInt().coerceIn(y+1,bitmap.height)
+                val crop=Bitmap.createBitmap(bitmap,x,y,right-x,bottom-y)
+                crops.add(crop)
+                row.addView(ImageView(this).apply{setImageBitmap(crop);scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription="Recorte "+labels[i]},LinearLayout.LayoutParams(150,180))
+            }
+            val col=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
+            col.addView(TextView(this).apply{text=labels[i]+" · "+if(i<4)r.cards[i] else r.nextCard})
+            val field=EditText(this).apply{hint="Nombre verificado (dejar vacío si no sabes)";setText(saved.optString(key));maxLines=1;filters=arrayOf(android.text.InputFilter.LengthFilter(80))}
+            col.addView(field);row.addView(col,LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f));body.addView(row);field
+        }
+        val scroll=ScrollView(this).apply{addView(body)}
+        val dialog=android.app.AlertDialog.Builder(this).setTitle("Referencias de cartas · solo evaluación").setView(scroll)
+            .setNegativeButton("Cancelar",null).setPositiveButton("Guardar"){_,_->
+                val obj=reference(hash)
+                fields.forEachIndexed{i,f->val v=f.text.toString().trim();if(v.isNotEmpty())obj.put(keys[i],v)else obj.remove(keys[i])}
+                annotations.edit().putString(hash,obj.toString()).apply()
+                batchInfo.text="Referencias visuales guardadas; incluidas en el próximo informe y respaldo."
+            }.create()
+        dialog.setOnDismissListener{crops.forEach{if(it!==bitmap)it.recycle()}}
+        dialog.show()
+    }
+    private fun reviewUnits(){
+        val hash=currentHash;val bitmap=current;val r=last
+        if(busy||hash==null||bitmap==null||r==null){status.text="Primero analiza una captura";return}
+        val saved=reference(hash)
+        UnitReviewDialog.show(this,bitmap,saved){points,complete->
+            val obj=reference(hash)
+            obj.put("unit_points",points).put("units_complete",complete)
+            annotations.edit().putString(hash,obj.toString()).apply()
+            batchInfo.text="Etiquetas de tropas guardadas: ${points.length()} · ${if(complete)"revisión completa" else "parcial"}"
+        }
     }
     private fun importBaseline(uri:android.net.Uri){
         busy=true
@@ -301,7 +351,7 @@ class ReplayActivity:Activity(){
         if(!reportFile.baseFile.exists()){batchInfo.text="Primero analiza el conjunto completo";return}
         val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
             .addCategory(Intent.CATEGORY_OPENABLE)
-            .putExtra(Intent.EXTRA_TITLE,"Clash-Local-v0.4.0-Resultados.json")
+            .putExtra(Intent.EXTRA_TITLE,"Clash-Local-v0.5.0-Resultados.json")
         startActivityForResult(intent,102)
     }
     private fun copyBatch(){
@@ -355,6 +405,7 @@ class ReplayActivity:Activity(){
                             val result=models.analyze(image,cut,profile,mode,detailed)
                             val prediction=BatchReport.result(result)
                             item.put("result",prediction)
+                            item.put("unit_review",UnitReviewMetrics.review(manual,prediction))
                             if(audit){
                                 val full=models.analyze(image,cut,profile,mode,detailed,adaptiveHud=false)
                                 item.put("hud_audit",LabEvaluation.audit(prediction,BatchReport.result(full)))
@@ -364,7 +415,7 @@ class ReplayActivity:Activity(){
                     samples.put(item)
                     runOnUiThread{if(!isDestroyed)batchInfo.text="Analizando ${index+1} / ${selected.size} · errores: $errors"}
                 }
-                val report=JSONObject().put("schema_version",1).put("app_version","0.4.0")
+                val report=JSONObject().put("schema_version",1).put("app_version","0.5.0")
                     .put("created_at_epoch_ms",System.currentTimeMillis())
                     .put("android_sdk",android.os.Build.VERSION.SDK_INT)
                     .put("device_model",android.os.Build.MODEL)
