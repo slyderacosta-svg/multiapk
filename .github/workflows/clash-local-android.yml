@@ -55,8 +55,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$SIGNING_BACKUP" ]; then
-            echo "::error::Missing repository Actions secret CLASH_LOCAL_DEBUG_KEYSTORE_B64. Compilation tests ran; APK publication blocked to prevent incompatible signatures."
-            exit 1
+            echo "::warning::Permanent signing deferred by owner. Using temporary debug signature; reinstall may be required."
+            exit 0
           fi
           umask 077
           ks="$RUNNER_TEMP/clash-local-signing.p12"
@@ -66,7 +66,7 @@ jobs:
           test "$fingerprint" = "$expected" || { echo "::error::Signing certificate differs from pinned certificate"; exit 1; }
           echo "CLASH_LOCAL_DEBUG_KEYSTORE=$ks" >> "$GITHUB_ENV"
           echo "CLASH_LOCAL_SIGNER_SHA256=$fingerprint" >> "$GITHUB_ENV"
-      - name: Build APK using permanent signer
+      - name: Build APK
         working-directory: clash-local-app
         run: gradle --no-daemon :app:assembleDebug
       - name: Verify APK signer before upload
@@ -76,7 +76,12 @@ jobs:
           apk=clash-local-app/app/build/outputs/apk/debug/app-debug.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$apk" | tee clash-local-app/signer-report.txt
           actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' clash-local-app/signer-report.txt)"
-          test "$actual" = "$CLASH_LOCAL_SIGNER_SHA256"
+          test -n "$actual"
+          if [ -n "${CLASH_LOCAL_SIGNER_SHA256:-}" ]; then
+            test "$actual" = "$CLASH_LOCAL_SIGNER_SHA256"
+          else
+            echo "::warning::Temporary debug signature; not guaranteed compatible with prior versions."
+          fi
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
