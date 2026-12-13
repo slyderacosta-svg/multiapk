@@ -51,6 +51,11 @@ object UnitDecode {
         val agrees=best.value.size>=2&&score>=.80f
         return if((agrees&&rival<score-.04f)||(score>=.90f&&rival<score-.08f)||(tower&&score>=.80f&&rival<.65f))best.key else null
     }
+    fun normalizeClock(text:String):String?{
+        if(!Regex("[+]?[0-9]{3}").matches(text))return null
+        val s=text.dropLast(2)+":"+text.takeLast(2)
+        return s.takeIf{Regex("[+]?\\d:[0-5]\\d").matches(it)}
+    }
     fun ctc(rows:Array<FloatArray>,chars:String,minimum:Float=.8f):Pair<String,Float>?{
         var prev=0;var best=0f;var confidence=1f;val result=StringBuilder()
         for(row in rows){

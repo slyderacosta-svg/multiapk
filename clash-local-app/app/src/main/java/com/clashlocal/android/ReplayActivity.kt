@@ -22,6 +22,9 @@ class ReplayActivity:Activity(){
     private lateinit var threshold:SeekBar
     private lateinit var tall:CheckBox
     private lateinit var layoutMode:Spinner
+    private lateinit var batchInfo:TextView
+    private var queue:List<android.net.Uri> = emptyList()
+    private var queueIndex=0
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         window.setDecorFitsSystemWindows(true)
@@ -33,7 +36,7 @@ class ReplayActivity:Activity(){
         sc.requestApplyInsets()
         fun text(s:String,size:Float=16f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE);setPadding(0,10,0,10);root.addView(this)}
         fun button(s:String,act:()->Unit){root.addView(Button(this).apply{text=s;setOnClickListener{act()}})}
-        text("CLASH LOCAL 0.3.2",28f);text("Laboratorio visual · 100 % local")
+        text("CLASH LOCAL 0.3.3",28f);text("Laboratorio visual · 100 % local")
         text("Importa una captura original de una partida o repetición. Esta versión no controla el juego.")
         tall=CheckBox(this).apply{text="Pantalla alta (detección por formato; editable)";isChecked=true;setTextColor(Color.WHITE);root.addView(this)}
         text("Tipo de captura")
@@ -47,11 +50,16 @@ class ReplayActivity:Activity(){
             override fun onStartTrackingTouch(s:SeekBar?){}
             override fun onStopTrackingTouch(s:SeekBar?){}
         })}
-        button("Seleccionar captura"){if(!busy)startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),101)}
+        button("Seleccionar capturas"){if(!busy)startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),101)}
         button("Analizar / volver a analizar"){current?.let{analyze(it)}?:run{status.text="Selecciona una imagen primero"}}
+        batchInfo=text("Conjunto de prueba vacío")
+        val nav=LinearLayout(this)
+        fun navButton(label:String,delta:Int){nav.addView(Button(this).apply{text=label;setOnClickListener{if(!busy&&queue.isNotEmpty()){queueIndex=(queueIndex+delta).coerceIn(0,queue.lastIndex);loadSelected()}}},LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f))}
+        navButton("Anterior",-1);navButton("Siguiente",1);root.addView(nav)
+        button("Reabrir conjunto guardado"){if(!busy){queue=getPreferences(0).getString("suite","").orEmpty().lines().filter{it.isNotBlank()}.map{android.net.Uri.parse(it)};queueIndex=0;if(queue.isNotEmpty())loadSelected() else batchInfo.text="No hay conjunto guardado"}}
         status=text("Sin análisis todavía")
         preview=ImageView(this).apply{adjustViewBounds=true;maxHeight=620;scaleType=ImageView.ScaleType.FIT_CENTER;root.addView(this)}
-        diagnostics=text("Recortes de diagnóstico: verde = lectura aceptada; amarillo = no confirmada; cian = región de modelo.")
+        diagnostics=text("Marcadores de tropas aproximados. Recortes: verde = lectura aceptada; amarillo = no confirmada; cian = región de modelo.")
         alternateToggle=CheckBox(this).apply{text="Ver mapa de variante sin combinar";setTextColor(Color.WHITE);root.addView(this);setOnCheckedChangeListener{_,_->showMap()}}
         text("Mapa de detecciones (18 × 32 casillas) · azul aliado / rojo enemigo")
         arena=Grid(this);root.addView(arena,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,720))
@@ -60,7 +68,17 @@ class ReplayActivity:Activity(){
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
         if(requestCode!=101||resultCode!=RESULT_OK||busy)return
-        val uri=data?.data?:return
+        val items=data?.clipData
+        queue=if(items!=null)(0 until items.itemCount).map{items.getItemAt(it).uri}.distinct().take(60)else listOfNotNull(data?.data)
+        if(queue.isEmpty())return
+        queueIndex=0
+        val persisted=queue.filter{u->try{contentResolver.takePersistableUriPermission(u,Intent.FLAG_GRANT_READ_URI_PERMISSION);true}catch(_:Exception){false}}
+        getPreferences(0).edit().putString("suite",persisted.joinToString("\n")).apply()
+        loadSelected()
+    }
+    private fun loadSelected(){
+        val uri=queue.getOrNull(queueIndex)?:return
+        batchInfo.text="Captura ${queueIndex+1} / ${queue.size}"
         try{
             val b=ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)){decoder,info,_->
                 decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
@@ -79,14 +97,16 @@ class ReplayActivity:Activity(){
                 val m=model?:OnnxReplay(this).also{model=it}
                 val r=m.analyze(b,cut,isTall,mode)
                 runOnUiThread{if(!isDestroyed){
-                    busy=false;last=r;showMap();showRegions(b,r.regions)
-                    diagnostics.text="Lecturas candidatas (no confirmadas automáticamente):\n"+r.diagnostics.joinToString("\n")+"\nArena original: "+r.original.size+" | Variante: "+r.alternate.size+" | Combinada: "+r.units.size+"\n"+r.alternate.joinToString("\n"){u->"${if(u.enemy) "ENEMIGO" else "ALIADO"} · ${u.name} · ${(u.confidence*100).toInt()}% (${u.col.toInt()},${u.row.toInt()})"}
+                    busy=false;last=r;showMap();showRegions(b,r)
+                    diagnostics.text="Lecturas candidatas (no confirmadas automáticamente):\n"+r.diagnostics.joinToString("\n")+"\nArena original: "+r.original.size+" | Variante: "+r.alternate.size+" | Combinada: "+r.units.size+" | Zoom independiente: "+r.zoom.size+"\n"+r.zoom.joinToString("\n"){u->"ZOOM · ${if(u.enemy) "ENEMIGO" else "ALIADO"} · ${u.name} · ${(u.confidence*100).toInt()}%"}+"\n"+r.alternate.joinToString("\n"){u->"${if(u.enemy) "ENEMIGO" else "ALIADO"} · ${u.name} · ${(u.confidence*100).toInt()}% (${u.col.toInt()},${u.row.toInt()})"}
                     status.text=buildString{
                         append("Perfil: ${r.profile}\n")
                         append("Tiempo: ${r.ms} ms · Aliados: ${r.units.count{!it.enemy}} · Enemigos: ${r.units.count{it.enemy}}\n")
                         append("Elixir: ${r.elixir?:"?"} · Reloj: ${r.timer?:"?"}\n")
                         append("Torres (enemigas / propias): ${r.hp.joinToString(" / "){it?:"?"}}\n")
-                        append("Mano: ${r.cards.joinToString(" | ")}\n")
+                        append("Mano: ${r.cards.joinToString(" | ")}\nSiguiente: ${r.nextCard}\n")
+                        append("Reyes (rival / propio): ${r.kings.joinToString(" / "){it?:"?"}}\n")
+                        append("Estado laterales: ${r.towerStates.joinToString(" / ")}\n")
                         if(r.enemyCards.isNotEmpty())append("Elixir rival: ${r.enemyElixir?:"?"}\nMano rival: ${r.enemyCards.joinToString(" | ")}\n")
                         for(u in r.units)append("${if(u.enemy)"ENEMIGO" else "ALIADO"} · ${u.name} · ${(u.confidence*100).toInt()}% · (${u.col.toInt()},${u.row.toInt()})\n")
                         if(r.units.isEmpty())append("Sin unidades por encima del umbral; no significa arena vacía.")
@@ -97,17 +117,26 @@ class ReplayActivity:Activity(){
     }
     private var overlay:Bitmap?=null
     private fun showMap(){val r=last?:return;arena.marks=if(alternateToggle.isChecked)r.alternate else r.units;arena.invalidate()}
-    private fun showRegions(b:Bitmap,regions:List<Region>){
+    private fun showRegions(b:Bitmap,result:Readout){
         val scaled=Bitmap.createScaledBitmap(b,736,1304,true)
         val marked=scaled.copy(Bitmap.Config.ARGB_8888,true)
         if(scaled!==b)scaled.recycle()
         val c=Canvas(marked);val p=Paint(Paint.ANTI_ALIAS_FLAG)
-        for(r in regions){
+        for(r in result.regions){
             val z=r.box;val x=z[0]*2f;val y=z[1]*2f
             p.color=r.color;p.style=Paint.Style.STROKE;p.strokeWidth=3f
             c.drawRect(x,y,x+z[2]*2f,y+z[3]*2f,p)
             p.style=Paint.Style.FILL;p.textSize=20f
             c.drawText(r.label,x+2f,(y-3f).coerceAtLeast(20f),p)
+        }
+        // Approximate foot mapping, deliberately labelled as such; the model predicts tiles, not pixel boxes.
+        val shift=if(result.profile=="Repetición")76f else 0f
+        for(u in result.units){
+            val x=(u.col/18f*368f)*2f
+            val y=(88f+shift+u.row/32f*388f)*2f
+            p.color=if(u.enemy)Color.RED else Color.CYAN;p.style=Paint.Style.STROKE;p.strokeWidth=3f
+            c.drawCircle(x,y,10f,p);p.style=Paint.Style.FILL;p.textSize=16f
+            c.drawText(u.name.take(18),x.coerceIn(0f,580f),(y-12f).coerceAtLeast(18f),p)
         }
         preview.setImageBitmap(marked);overlay?.recycle();overlay=marked
     }

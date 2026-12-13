@@ -11,7 +11,7 @@ import ai.onnxruntime.*
 import java.nio.ByteBuffer
 import kotlin.math.sqrt
 
-data class Readout(val units:List<UnitMark>,val cards:List<String>,val elixir:String?,val timer:String?,val hp:List<String?>,val ms:Long,val alternate:List<UnitMark>,val regions:List<Region>,val diagnostics:List<String>,val profile:String,val enemyCards:List<String>,val enemyElixir:String?,val original:List<UnitMark>)
+data class Readout(val units:List<UnitMark>,val cards:List<String>,val elixir:String?,val timer:String?,val hp:List<String?>,val ms:Long,val alternate:List<UnitMark>,val regions:List<Region>,val diagnostics:List<String>,val profile:String,val enemyCards:List<String>,val enemyElixir:String?,val original:List<UnitMark>,val kings:List<String?>,val nextCard:String,val towerStates:List<String>,val zoom:List<UnitMark>)
 data class Region(val label:String,val box:IntArray,val color:Int)
 class OnnxReplay(private val context:Context):AutoCloseable{
     private val env=OrtEnvironment.getEnvironment()
@@ -79,11 +79,16 @@ class OnnxReplay(private val context:Context):AutoCloseable{
             UnitDecode.ctc(a[0],chars,.0f)?.let{Reading(it.first,it.second,c)}
         }
         diagnostics.add(tag+": "+(if(readings.isEmpty())"sin texto" else readings.joinToString(" | "){"${it.text} ${(it.score*100).toInt()}%"}))
-        val choice=UnitDecode.selectReading(readings.filter{valid(it.text)}.map{it.text to it.score},name=="tower_hp_digits")
-        val winner=readings.filter{it.text==choice}.maxByOrNull{it.score}
+        val usable=readings.mapNotNull{r->
+            if(valid(r.text))r.text to r.score
+            else if(name=="timer_digits")UnitDecode.normalizeClock(r.text)?.takeIf(valid)?.let{it to r.score*.90f}
+            else null
+        }
+        val choice=UnitDecode.selectReading(usable,name=="tower_hp_digits")
+        val winner=readings.filter{choice!=null&&(it.text==choice||(name=="timer_digits"&&UnitDecode.normalizeClock(it.text)==choice))}.maxByOrNull{it.score}
         val accepted=winner!=null
         regions.add(Region(tag,winner?.candidate?.box?:candidates[0].box,if(accepted)Color.GREEN else Color.YELLOW))
-        return winner?.text
+        return choice
     }
     @Suppress("UNCHECKED_CAST")
     private fun units(b:Bitmap,threshold:Float):List<UnitMark>{
@@ -132,14 +137,63 @@ class OnnxReplay(private val context:Context):AutoCloseable{
     private fun replayElixir(b:Bitmap,y:Int,tag:String,regions:MutableList<Region>,diagnostics:MutableList<String>):String?{
         return readVariants(b,"elixir_digits",tightDigits(7,y,22,21,32,32),32,32,"0123456789",{(it.toIntOrNull()?:-1) in 0..10},tag,regions,diagnostics)
     }
+    // A tower with no readable health is not necessarily destroyed.
+    private fun barPresent(b:Bitmap,box:IntArray,enemy:Boolean):Boolean{
+        val (x,y,w,h)=box
+        var longest=0
+        for(yy in y until y+h){
+            var run=0
+            for(xx in x until x+w){
+                val c=b.getPixel(xx,yy);val r=Color.red(c);val g=Color.green(c);val bl=Color.blue(c)
+                val ok=if(enemy)r>150&&r>g+45&&r>bl+35 else bl>155&&bl>r+45&&g>85
+                run=if(ok)run+1 else 0;longest=maxOf(longest,run)
+            }
+        }
+        return longest>=9
+    }
+    private fun rubbleLike(b:Bitmap,x:Int,y:Int):Boolean{
+        // Conservative visual candidate: a broad pale/neutral patch without a saturated tower bar.
+        val l=(x-25).coerceAtLeast(0);val r=(x+25).coerceAtMost(367)
+        val t=(y+14).coerceAtLeast(0);val bt=(y+55).coerceAtMost(651)
+        var pale=0;var warm=0;var n=0
+        for(yy in t..bt)for(xx in l..r){
+            val c=b.getPixel(xx,yy);val rr=Color.red(c);val g=Color.green(c);val bl=Color.blue(c)
+            val high=maxOf(rr,g,bl);val low=minOf(rr,g,bl)
+            if(low>=115&&high-low<42)pale++
+            if(rr>g+16&&g>bl+12&&rr>125)warm++
+            n++
+        }
+        return pale>n*.36&&warm>n*.06
+    }
+    private fun zoomArena(b:Bitmap,replay:Boolean):Bitmap{
+        val out=Bitmap.createBitmap(368,652,Bitmap.Config.ARGB_8888)
+        val c=Canvas(out);c.drawColor(Color.BLACK)
+        val dy=if(replay)76 else 0
+        c.drawBitmap(b,Rect(0,66+dy,368,486+dy),Rect(0,32,368,521),Paint(Paint.FILTER_BITMAP_FLAG))
+        return out
+    }
     @Suppress("UNCHECKED_CAST")
     private fun card(b:Bitmap,box:IntArray):String{
-        val a=(run("card_embedder",rgb(b,box[0],box[1],box[2],box[3],56,72),72,56,"embeddings").first as Array<FloatArray>)[0]
-        fun norm(v:FloatArray)=sqrt(v.sumOf{(it*it).toDouble()})
-        val na=norm(a);if(na<=0)return "?"
-        val scored=refs.map{(n,v)->n to (a.indices.sumOf{(a[it]*v[it]).toDouble()}/(na*norm(v)))}
-        val best=scored.maxByOrNull{it.second}?:return "?"
-        return if(best.second.isFinite()&&best.second>=.75) "${best.first} (${(best.second*100).toInt()}% similitud)" else "?"
+        fun rank(bytes:ByteArray):List<Pair<String,Double>>{
+            val a=(run("card_embedder",bytes,72,56,"embeddings").first as Array<FloatArray>)[0]
+            fun norm(v:FloatArray)=sqrt(v.sumOf{(it*it).toDouble()})
+            val na=norm(a);if(na<=0)return emptyList()
+            return refs.map{(n,v)->n to (a.indices.sumOf{(a[it]*v[it]).toDouble()}/(na*norm(v)))}.filter{it.second.isFinite()}.sortedByDescending{it.second}
+        }
+        val direct=rgb(b,box[0],box[1],box[2],box[3],56,72)
+        val scored=rank(direct)
+        val best=scored.firstOrNull()?:return "?"
+        // Existing confident readings retain their original path.
+        if(best.second>=.82)return "${best.first} (${(best.second*100).toInt()}% similitud)"
+        val enhanced=direct.copyOf()
+        for(i in enhanced.indices){
+            val v=enhanced[i].toInt() and 255
+            enhanced[i]=((v-128)*1.22+128).toInt().coerceIn(0,255).toByte()
+        }
+        val second=rank(enhanced).firstOrNull()
+        if(second!=null&&second.first==best.first&&maxOf(best.second,second.second)>=.75)
+            return "${best.first} (${(maxOf(best.second,second.second)*100).toInt()}% similitud)"
+        return if(best.second>=.75) "${best.first} (${(best.second*100).toInt()}% similitud)" else "?"
     }
     @Suppress("UNCHECKED_CAST")
     fun analyze(original:Bitmap,threshold:Float,tall:Boolean,mode:Int=0):Readout{
@@ -154,11 +208,16 @@ class OnnxReplay(private val context:Context):AutoCloseable{
             val raw=try{units(normal,threshold)}finally{normal.recycle()}
             val alternate=try{units(adjusted,threshold)}finally{adjusted.recycle()}
             val detected=UnitDecode.combine(raw,alternate,threshold)
+            val zoomed=zoomArena(b,replay)
+            val zoom=try{units(zoomed,threshold)}finally{zoomed.recycle()}
             regions.add(Region("Arena",intArrayOf(0,if(replay)108 else 32,368,489),Color.CYAN))
             val hand=(0..3).map{i->
                 val box=if(replay)intArrayOf(49+i*49,585,45,48)else if(tall)intArrayOf(84+i*69,565,62,63)else intArrayOf(87+i*66,546,61,76)
                 regions.add(Region("C${i+1}",box,Color.CYAN));card(b,box)
             }
+            val nextBox=if(replay)intArrayOf(7,607,36,35)else if(tall)intArrayOf(19,617,30,32)else intArrayOf(27,610,28,35)
+            regions.add(Region("Sig.",nextBox,Color.CYAN))
+            val next=card(b,nextBox)
             val enemyCards=if(replay)(0..3).map{i->
                 val box=intArrayOf(49+i*49,43,45,48)
                 regions.add(Region("E${i+1}",box,Color.MAGENTA));card(b,box)
@@ -170,11 +229,22 @@ class OnnxReplay(private val context:Context):AutoCloseable{
             val timer=if(replay)tightDigits(307,101,58,22,64,40)else if(tall)listOf(Candidate(intArrayOf(304,24,64,37)),Candidate(intArrayOf(310,35,55,22),60,26),Candidate(intArrayOf(313,37,50,19),60,23),Candidate(intArrayOf(304,28,64,32)))else listOf(Candidate(intArrayOf(304,31,64,37)),Candidate(intArrayOf(309,40,59,25),64,29),Candidate(intArrayOf(311,43,55,20),60,23))
             val t=readVariants(b,"timer_digits",timer,64,40,"0123456789:+",{Regex("\\+?\\d:[0-5]\\d").matches(it)},"Reloj",regions,diagnostics)
             val coords=if(replay)listOf(60 to 184,277 to 184,60 to 474,277 to 474)else if(tall)listOf(60 to 110,277 to 110,60 to 398,277 to 398)else listOf(65 to 110,245 to 110,65 to 406,245 to 406)
+            val towerStates=mutableListOf<String>()
             val hp=coords.mapIndexed{i,(x,y)->
                 val candidates=listOf(Candidate(intArrayOf(x-8,y-7,56,29)),Candidate(intArrayOf(x-3,y-4,44,17),62,24),Candidate(intArrayOf(x-5,y-5,49,20),68,27),Candidate(intArrayOf(x-10,y-10,62,32)))
-                readVariants(b,"tower_hp_digits",candidates,80,32,"0123456789",{it.length in 1..4&&(it.toIntOrNull()?:-1) in 0..9999},"T${i+1}",regions,diagnostics)
+                val value=readVariants(b,"tower_hp_digits",candidates+ tightDigits(x-1,y-3,46,15,80,32),80,32,"0123456789",{it.length in 1..4&&(it.toIntOrNull()?:-1) in 1..9999},"T${i+1}",regions,diagnostics)
+                val bar=barPresent(b,intArrayOf(x-10,y-10,62,32),i<2)
+                val state=when{value!=null->"En pie";bar->"En pie · vida ?";rubbleLike(b,x+16,y)->"Posible destruida";else->"Desconocida"}
+                towerStates.add(state)
+                value
             }
-            return Readout(detected,hand,e,t,hp,android.os.SystemClock.elapsedRealtime()-start,alternate,regions,diagnostics,if(replay)"Repetición" else "Partida normal",enemyCards,enemyElixir,raw)
+            val kings=listOf( if(replay) 142 to 143 else 160 to 43, if(replay) 160 to 535 else 160 to 474 ).mapIndexed{i,(x,y)->
+                val boxes=tightDigits(x-10,y-5,54,20,80,32)
+                val bar=barPresent(b,boxes[2].box,i==0)
+                if(!bar){regions.add(Region(if(i==0)"Rey rival" else "Rey propio",boxes[2].box,Color.YELLOW));null}
+                else readVariants(b,"tower_hp_digits",boxes,80,32,"0123456789",{it.length in 3..4&&(it.toIntOrNull()?:-1) in 1..9999},if(i==0)"Rey rival" else "Rey propio",regions,diagnostics)
+            }
+            return Readout(detected,hand,e,t,hp,android.os.SystemClock.elapsedRealtime()-start,alternate,regions,diagnostics,if(replay)"Repetición" else "Partida normal",enemyCards,enemyElixir,raw,kings,next,towerStates,zoom)
         }finally{if(b!==original)b.recycle()}
     }
     override fun close(){sessions.values.forEach{it.close()};sessions.clear()}
