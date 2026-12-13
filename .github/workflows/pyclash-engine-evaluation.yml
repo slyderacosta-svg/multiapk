@@ -1,0 +1,46 @@
+name: Original engine evaluation
+on:
+  push:
+    branches: [pyclash-engine-evaluation]
+    paths:
+      - '.github/workflows/pyclash-engine-evaluation.yml'
+      - 'pyclash-audit/engine-evaluation/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  original:
+    name: Original upstream engine — Windows offline
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Checkout exact upstream revision
+        shell: pwsh
+        run: |
+          git clone https://github.com/pyclashbot/py-clash-bot.git upstream
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C upstream checkout --detach f9a04a435b57e584feb27c02d8c5dabbdf083f34
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sha = git -C upstream rev-parse HEAD
+          if ($sha -ne 'f9a04a435b57e584feb27c02d8c5dabbdf083f34') { throw 'Unexpected upstream revision' }
+      - name: Install original dependencies
+        working-directory: upstream
+        run: uv sync --locked --group dev
+      - name: Original visual and battle regression tests
+        working-directory: upstream
+        run: uv run --no-sync pytest -q -m 'not emulator' tests/test_card_fingerprint_bgr.py tests/test_state_detect_reuse.py tests/test_battle_detection_fresh_account.py tests/test_battle_result.py tests/test_deck_readiness_guard.py tests/test_fight_loop_card_history.py tests/test_arena_coords.py --junitxml=../engine-regressions.xml
+      - name: Original device and lifecycle regression tests
+        if: success() || failure()
+        working-directory: upstream
+        run: uv run --no-sync pytest -q -m 'not emulator' tests/test_adb_command_build.py tests/test_emulator_resolution.py tests/test_emulator_setup_failfast.py tests/test_worker_stop.py tests/test_subprocess_run.py tests/test_stats_flush.py --junitxml=../device-regressions.xml
+      - name: Export test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: original-engine-regression-reports
+          path: |
+            engine-regressions.xml
+            device-regressions.xml
+          if-no-files-found: warn
