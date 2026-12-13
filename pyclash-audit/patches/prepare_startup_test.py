@@ -53,11 +53,11 @@ s = s[:start] + '''    def _on_adb_set_size(self) -> None:
 p.write_text(s, encoding="utf-8")
 p = Path("scripts/setup_msi.py")
 replace_once(p, 'PROJECT_NAME = "py-clash-bot"', 'PROJECT_NAME = "py-clash-startup-test"')
-replace_once(p, 'DESCRIPTION = "Automated Clash Royale"', 'DESCRIPTION = "Native display read-only test v2"')
+replace_once(p, 'DESCRIPTION = "Automated Clash Royale"', 'DESCRIPTION = "Native display read-only test v2.1"')
 replace_once(p, 'UPGRADE_CODE = "{494bebef-6fc5-42e5-98c8-d0b2e339750e}"', 'UPGRADE_CODE = "{E2B50390-2B65-4A4D-B6D7-BB805F78E432}"')
 replace_once(p, '    uac_admin=True,', '    uac_admin=False,')
 replace_once(p, '        ROOT_DIR / "pyclashbot" / "__version__",', '        ROOT_DIR / "pyclashbot" / "__version__",\n        ROOT_DIR / "LICENSE",\n        ROOT_DIR / "MODIFICATIONS.md",')
-replace_once(p, '    name=PROJECT_NAME,', '    name=PROJECT_NAME,\n    version="3.3.3",')
+replace_once(p, '    name=PROJECT_NAME,', '    name=PROJECT_NAME,\n    version="3.3.4",')
 # Validate that the worker entrypoint cannot dispatch the game state loop.
 tree = ast.parse(Path("pyclashbot/bot/worker.py").read_text(encoding="utf-8"))
 worker = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "WorkerProcess")

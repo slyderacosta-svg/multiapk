@@ -1,5 +1,6 @@
 """Read-only ADB screenshot transport and generic aspect-preserving image preview."""
 import subprocess
+import os
 import re
 import cv2
 import numpy as np
@@ -12,9 +13,11 @@ class NativeCapture:
         self.serial = serial
 
     def screenshot(self):
+        # A frozen GUI process must not spawn a visible console for each capture.
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         result = subprocess.run(
             ["adb", "-s", self.serial, "exec-out", "screencap", "-p"],
-            capture_output=True, timeout=10, check=True,
+            capture_output=True, timeout=10, check=True, creationflags=flags,
         )
         image = cv2.imdecode(np.frombuffer(result.stdout, dtype=np.uint8), cv2.IMREAD_COLOR)
         if image is None:
@@ -49,8 +52,9 @@ def self_test():
     with patch("subprocess.run", return_value=SimpleNamespace(stdout=data.tobytes())) as mocked:
         result = NativeCapture("test123").screenshot()
         assert result.shape == sample.shape
-        mocked.assert_called_once_with(["adb", "-s", "test123", "exec-out", "screencap", "-p"], capture_output=True, timeout=10, check=True)
-    print("PASS: native capture command and aspect-preserving preview")
+        expected_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        mocked.assert_called_once_with(["adb", "-s", "test123", "exec-out", "screencap", "-p"], capture_output=True, timeout=10, check=True, creationflags=expected_flags)
+    print("PASS: native capture command, hidden console flag and aspect-preserving preview")
 
 
 if __name__ == "__main__":

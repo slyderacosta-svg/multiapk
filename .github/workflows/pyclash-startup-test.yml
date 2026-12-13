@@ -41,7 +41,7 @@ jobs:
         run: uv run --group build python -m pyclashbot.native_capture_test
       - name: Build MSI
         working-directory: upstream
-        run: uv run --group build scripts/setup_msi.py bdist_msi --target-version v3.3.3-native-test
+        run: uv run --group build scripts/setup_msi.py bdist_msi --target-version v3.3.4-native-test
       - name: Package corresponding source
         working-directory: upstream
         shell: pwsh
@@ -53,7 +53,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: pyclash-native-test-v2-windows
+          name: pyclash-native-test-v2.1-windows
           path: |
             upstream/dist/*.msi
             upstream/LICENSE
