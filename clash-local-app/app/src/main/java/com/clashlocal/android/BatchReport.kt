@@ -17,6 +17,8 @@ object BatchReport {
         .put("enemy_hand",strings(r.enemyCards)).put("enemy_elixir",r.enemyElixir?:JSONObject.NULL)
         .put("units_combined",units(r.units)).put("units_original",units(r.original))
         .put("units_contrast",units(r.alternate)).put("units_zoom_independent",units(r.zoom))
+        .put("detailed_mode",r.detailed)
+        .put("visual_marker_candidates",JSONArray().apply{r.unknownMarkers.forEach{m->put(JSONObject().put("side_color_hint",m.side).put("box_xywh_normalized_368x652",JSONArray(listOf(m.x,m.y,m.w,m.h))))}})
         .put("diagnostics",strings(r.diagnostics))
         .put("regions",JSONArray().apply{r.regions.forEach{region->put(JSONObject().put("label",region.label)
             .put("box_xywh_normalized_368x652",JSONArray(region.box.toList())).put("color_argb",region.color))}})
