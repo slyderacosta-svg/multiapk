@@ -16,38 +16,48 @@ s = s[:start] + '''    def run(self) -> None:
         """Startup test only: no app launch, taps or game jobs."""
         attach_worker_file_logging(self.session_log_path)
         logger = ProcessLogger(self.stats_queue)
-        emulator = None
         try:
             if self.jobs.get("emulator") != EmulatorType.ADB:
-                logger.change_status("Startup test requires ADB Device.")
+                logger.change_status("Native display test requires ADB Device.")
                 return
-            from pyclashbot.emulators.adb import AdbController
-            from pyclashbot.bot.state_detect import check_if_on_clash_main_menu
-            emulator = AdbController(logger=logger, device_serial=self.jobs.get(UIField.ADB_SERIAL.value))
-            logger.log("STARTUP TEST ONLY: no automatic game actions. Open the desired screen manually.")
+            from pyclashbot.native_capture_test import NativeCapture, fit_preview
+            capture = NativeCapture(self.jobs.get(UIField.ADB_SERIAL.value))
+            logger.log("NATIVE DISPLAY TEST: no screen settings changes, app launch, input or game jobs.")
             for _ in range(60):
                 if self.shutdown_event.is_set():
                     break
-                recognized = check_if_on_clash_main_menu(emulator)
-                logger.change_status("Read-only menu test: " + ("recognized" if recognized else "not recognized"))
+                image = capture.screenshot()
+                preview, (w, h) = fit_preview(image)
+                logger.change_status(f"Native {image.shape[1]}x{image.shape[0]} | preview {w}x{h} | read only")
                 if self.shutdown_event.wait(1):
                     break
         except Exception as err:
             logger.error(str(err))
         finally:
-            if emulator is not None:
-                emulator.stop()
-            logger.change_status("Startup test ended; check display restoration.")
+            logger.change_status("Native display test ended; no display changes sent.")
 ''' + s[end:]
 # Give the worker a chance to restore screen settings before terminating.
 s = s.replace("    process.terminate()  # SIGTERM / TerminateProcess", "    process.join(timeout=12.0)\n    if not process.is_alive():\n        return\n    process.terminate()  # SIGTERM / TerminateProcess")
 p.write_text(s, encoding="utf-8")
+p = Path("pyclashbot/__main__.py")
+s = p.read_text(encoding="utf-8")
+start = s.index("    def _on_adb_set_size(self)")
+end = s.index("    def run(self, start_on_run:", start)
+s = s[:start] + '''    def _on_adb_set_size(self) -> None:
+        self.logger.change_status("Disabled in native display test.")
+
+    def _on_adb_reset_size(self) -> None:
+        self.logger.change_status("Disabled in native display test; use Android settings if needed.")
+
+''' + s[end:]
+p.write_text(s, encoding="utf-8")
 p = Path("scripts/setup_msi.py")
 replace_once(p, 'PROJECT_NAME = "py-clash-bot"', 'PROJECT_NAME = "py-clash-startup-test"')
-replace_once(p, 'DESCRIPTION = "Automated Clash Royale"', 'DESCRIPTION = "Read-only startup and screen restoration test"')
+replace_once(p, 'DESCRIPTION = "Automated Clash Royale"', 'DESCRIPTION = "Native display read-only test v2"')
 replace_once(p, 'UPGRADE_CODE = "{494bebef-6fc5-42e5-98c8-d0b2e339750e}"', 'UPGRADE_CODE = "{E2B50390-2B65-4A4D-B6D7-BB805F78E432}"')
 replace_once(p, '    uac_admin=True,', '    uac_admin=False,')
 replace_once(p, '        ROOT_DIR / "pyclashbot" / "__version__",', '        ROOT_DIR / "pyclashbot" / "__version__",\n        ROOT_DIR / "LICENSE",\n        ROOT_DIR / "MODIFICATIONS.md",')
+replace_once(p, '    name=PROJECT_NAME,', '    name=PROJECT_NAME,\n    version="3.3.3",')
 # Validate that the worker entrypoint cannot dispatch the game state loop.
 tree = ast.parse(Path("pyclashbot/bot/worker.py").read_text(encoding="utf-8"))
 worker = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "WorkerProcess")

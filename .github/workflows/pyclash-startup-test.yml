@@ -31,13 +31,17 @@ jobs:
           git apply ../pyclash-audit/patches/adb-startup-safety.patch
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item ../pyclash-audit/patches/STARTUP-TEST.md MODIFICATIONS.md
+          Copy-Item ../pyclash-audit/patches/native_capture_test.py pyclashbot/native_capture_test.py
           uv run --no-project --python 3.12 python ../pyclash-audit/patches/prepare_startup_test.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --no-project --python 3.12 python -m compileall -q pyclashbot scripts/setup_msi.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Test native capture and image geometry
+        working-directory: upstream
+        run: uv run --group build python -m pyclashbot.native_capture_test
       - name: Build MSI
         working-directory: upstream
-        run: uv run --group build scripts/setup_msi.py bdist_msi --target-version v3.3.2-startup-test
+        run: uv run --group build scripts/setup_msi.py bdist_msi --target-version v3.3.3-native-test
       - name: Package corresponding source
         working-directory: upstream
         shell: pwsh
@@ -49,7 +53,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: pyclash-startup-test-windows
+          name: pyclash-native-test-v2-windows
           path: |
             upstream/dist/*.msi
             upstream/LICENSE
