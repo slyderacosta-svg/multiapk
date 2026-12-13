@@ -15,18 +15,26 @@ class ReplayActivity:Activity(){
     private var busy=false
     private lateinit var status:TextView
     private lateinit var preview:ImageView
+    private lateinit var diagnostics:TextView
+    private lateinit var alternateToggle:CheckBox
+    private var last:Readout?=null
     private lateinit var arena:Grid
     private lateinit var threshold:SeekBar
     private lateinit var tall:CheckBox
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        window.setDecorFitsSystemWindows(true)
+        window.statusBarColor=0xff111a2b.toInt()
+        window.navigationBarColor=0xff111a2b.toInt()
         val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,30,24,30);setBackgroundColor(0xff111a2b.toInt())}
         val sc=ScrollView(this);sc.addView(root);setContentView(sc)
+        sc.setOnApplyWindowInsetsListener{v,insets->val i=insets.getInsets(android.view.WindowInsets.Type.systemBars());v.setPadding(i.left,i.top,i.right,i.bottom);insets}
+        sc.requestApplyInsets()
         fun text(s:String,size:Float=16f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE);setPadding(0,10,0,10);root.addView(this)}
         fun button(s:String,act:()->Unit){root.addView(Button(this).apply{text=s;setOnClickListener{act()}})}
-        text("CLASH LOCAL 0.3",28f);text("Laboratorio visual · 100 % local")
+        text("CLASH LOCAL 0.3.1",28f);text("Laboratorio visual · 100 % local")
         text("Importa una captura original de una partida o repetición. Esta versión no controla el juego.")
-        tall=CheckBox(this).apply{text="Pantalla alta (Motorola)";isChecked=true;setTextColor(Color.WHITE);root.addView(this)}
+        tall=CheckBox(this).apply{text="Pantalla alta (detección por formato; editable)";isChecked=true;setTextColor(Color.WHITE);root.addView(this)}
         val caption=text("Confianza mínima: 40%")
         threshold=SeekBar(this).apply{max=80;progress=30;root.addView(this);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
             override fun onProgressChanged(s:SeekBar?,p:Int,from:Boolean){caption.text="Confianza mínima: ${p+10}%"}
@@ -37,6 +45,8 @@ class ReplayActivity:Activity(){
         button("Analizar / volver a analizar"){current?.let{analyze(it)}?:run{status.text="Selecciona una imagen primero"}}
         status=text("Sin análisis todavía")
         preview=ImageView(this).apply{adjustViewBounds=true;maxHeight=620;scaleType=ImageView.ScaleType.FIT_CENTER;root.addView(this)}
+        diagnostics=text("Recortes de diagnóstico: verde = lectura aceptada; amarillo = no confirmada; cian = región de modelo.")
+        alternateToggle=CheckBox(this).apply{text="Ver mapa de arena ajustada (experimental)";setTextColor(Color.WHITE);root.addView(this);setOnCheckedChangeListener{_,_->showMap()}}
         text("Mapa de detecciones (18 × 32 casillas) · azul aliado / rojo enemigo")
         arena=Grid(this);root.addView(arena,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,720))
     }
@@ -52,7 +62,7 @@ class ReplayActivity:Activity(){
                 if(max>2400){val f=2400.0/max;decoder.setTargetSize((info.size.width*f).toInt().coerceAtLeast(1),(info.size.height*f).toInt().coerceAtLeast(1))}
             }
             if(b.height<=b.width){b.recycle();status.text="Selecciona una captura vertical";return}
-            current?.recycle();current=b;preview.setImageBitmap(b);arena.marks=emptyList();arena.invalidate();analyze(b)
+            preview.setImageDrawable(null);current?.recycle();current=b;last=null;tall.isChecked=b.height.toFloat()/b.width>=1.95f;preview.setImageBitmap(b);arena.marks=emptyList();arena.invalidate();analyze(b)
         }catch(e:Exception){status.text="No se pudo abrir la imagen: ${e.message}"}
     }
     private fun analyze(b:Bitmap){
@@ -63,7 +73,8 @@ class ReplayActivity:Activity(){
                 val m=model?:OnnxReplay(this).also{model=it}
                 val r=m.analyze(b,cut,isTall)
                 runOnUiThread{if(!isDestroyed){
-                    busy=false;arena.marks=r.units;arena.invalidate()
+                    busy=false;last=r;showMap();showRegions(b,r.regions)
+                    diagnostics.text="Lecturas candidatas (no confirmadas automáticamente):\n"+r.diagnostics.joinToString("\n")+"\nArena original: "+r.units.size+" | Arena ajustada: "+r.alternate.size+"\n"+r.alternate.joinToString("\n"){u->"${if(u.enemy) "ENEMIGO" else "ALIADO"} · ${u.name} · ${(u.confidence*100).toInt()}% (${u.col.toInt()},${u.row.toInt()})"}
                     status.text=buildString{
                         append("Tiempo: ${r.ms} ms · Aliados: ${r.units.count{!it.enemy}} · Enemigos: ${r.units.count{it.enemy}}\n")
                         append("Elixir: ${r.elixir?:"?"} · Reloj: ${r.timer?:"?"}\n")
@@ -76,7 +87,23 @@ class ReplayActivity:Activity(){
             }catch(t:Throwable){runOnUiThread{if(!isDestroyed){busy=false;status.text="Error de modelo: ${t.message}";arena.marks=emptyList();arena.invalidate()}}}
         }
     }
-    override fun onDestroy(){worker.execute{model?.close();current?.recycle()};worker.shutdown();super.onDestroy()}
+    private var overlay:Bitmap?=null
+    private fun showMap(){val r=last?:return;arena.marks=if(alternateToggle.isChecked)r.alternate else r.units;arena.invalidate()}
+    private fun showRegions(b:Bitmap,regions:List<Region>){
+        val scaled=Bitmap.createScaledBitmap(b,736,1304,true)
+        val marked=scaled.copy(Bitmap.Config.ARGB_8888,true)
+        if(scaled!==b)scaled.recycle()
+        val c=Canvas(marked);val p=Paint(Paint.ANTI_ALIAS_FLAG)
+        for(r in regions){
+            val z=r.box;val x=z[0]*2f;val y=z[1]*2f
+            p.color=r.color;p.style=Paint.Style.STROKE;p.strokeWidth=3f
+            c.drawRect(x,y,x+z[2]*2f,y+z[3]*2f,p)
+            p.style=Paint.Style.FILL;p.textSize=20f
+            c.drawText(r.label,x+2f,(y-3f).coerceAtLeast(20f),p)
+        }
+        preview.setImageBitmap(marked);overlay?.recycle();overlay=marked
+    }
+    override fun onDestroy(){preview.setImageDrawable(null);overlay?.recycle();worker.execute{model?.close();current?.recycle()};worker.shutdown();super.onDestroy()}
     private class Grid(c:android.content.Context):View(c){
         var marks:List<UnitMark> = emptyList();private val p=Paint(3)
         override fun onDraw(c:Canvas){
