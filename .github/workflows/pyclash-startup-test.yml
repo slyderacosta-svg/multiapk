@@ -1,0 +1,58 @@
+name: Pyclash startup test MSI
+on:
+  push:
+    branches: [pyclash-audit]
+    paths:
+      - 'pyclash-audit/patches/**'
+      - '.github/workflows/pyclash-startup-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Fetch exact upstream version
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch v3.3.2 https://github.com/pyclashbot/py-clash-bot.git upstream
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sha = git -C upstream rev-parse HEAD
+          if ($sha -ne 'ae9fa18cdb657486e461c4bff633b60e0d0b0d85') { throw "Unexpected upstream revision" }
+      - name: Apply patch and restrict test scope
+        working-directory: upstream
+        shell: pwsh
+        run: |
+          git apply --check ../pyclash-audit/patches/adb-startup-safety.patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git apply ../pyclash-audit/patches/adb-startup-safety.patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item ../pyclash-audit/patches/STARTUP-TEST.md MODIFICATIONS.md
+          uv run --no-project --python 3.12 python ../pyclash-audit/patches/prepare_startup_test.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --no-project --python 3.12 python -m compileall -q pyclashbot scripts/setup_msi.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build MSI
+        working-directory: upstream
+        run: uv run --group build scripts/setup_msi.py bdist_msi --target-version v3.3.2-startup-test
+      - name: Package corresponding source
+        working-directory: upstream
+        shell: pwsh
+        run: |
+          git add pyclashbot scripts/setup_msi.py MODIFICATIONS.md
+          git -c user.name=CI -c user.email=ci@example.invalid commit -m "Startup-only test modifications"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git archive --format=zip --output=../pyclash-startup-test-source.zip HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pyclash-startup-test-windows
+          path: |
+            upstream/dist/*.msi
+            upstream/LICENSE
+            upstream/MODIFICATIONS.md
+            pyclash-startup-test-source.zip
+          if-no-files-found: error
