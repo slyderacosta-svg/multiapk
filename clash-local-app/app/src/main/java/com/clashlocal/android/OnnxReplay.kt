@@ -11,14 +11,15 @@ import ai.onnxruntime.*
 import java.nio.ByteBuffer
 import kotlin.math.sqrt
 
-data class Readout(val units:List<UnitMark>,val cards:List<String>,val elixir:String?,val timer:String?,val hp:List<String?>,val ms:Long,val alternate:List<UnitMark>,val regions:List<Region>,val diagnostics:List<String>,val profile:String,val enemyCards:List<String>,val enemyElixir:String?,val original:List<UnitMark>,val kings:List<String?>,val nextCard:String,val towerStates:List<String>,val zoom:List<UnitMark>,val unknownMarkers:List<VisualMarker> = emptyList(),val detailed:Boolean=false)
+data class Readout(val units:List<UnitMark>,val cards:List<String>,val elixir:String?,val timer:String?,val hp:List<String?>,val ms:Long,val alternate:List<UnitMark>,val regions:List<Region>,val diagnostics:List<String>,val profile:String,val enemyCards:List<String>,val enemyElixir:String?,val original:List<UnitMark>,val kings:List<String?>,val nextCard:String,val towerStates:List<String>,val zoom:List<UnitMark>,val unknownMarkers:List<VisualMarker> = emptyList(),val detailed:Boolean=false,val timings:Map<String,Long> = emptyMap())
 data class Region(val label:String,val box:IntArray,val color:Int)
 class OnnxReplay(private val context:Context):AutoCloseable{
     private val env=OrtEnvironment.getEnvironment()
     private val sessions=mutableMapOf<String,OrtSession>()
     private val labels=context.assets.open("unit_labels.txt").bufferedReader().readLines()
-    private val refs=context.assets.open("card_vectors.tsv").bufferedReader().readLines().map{
-        val v=it.split('\t');v[0] to v.drop(1).map(String::toFloat).toFloatArray()
+    private fun norm(v:FloatArray)=sqrt(v.sumOf{(it*it).toDouble()})
+    private val refs=context.assets.open("card_vectors.tsv").bufferedReader().use{it.readLines()}.map{
+        val v=it.split('\t');val vector=v.drop(1).map(String::toFloat).toFloatArray();Triple(v[0],vector,norm(vector))
     }
     private fun session(name:String):OrtSession=sessions.getOrPut(name){
         val bytes=context.assets.open(name+".onnx").use{it.readBytes()}
@@ -55,11 +56,16 @@ class OnnxReplay(private val context:Context):AutoCloseable{
     }
     private data class Candidate(val box:IntArray,val scaledW:Int=0,val scaledH:Int=0)
     private data class Reading(val text:String,val score:Float,val candidate:Candidate)
-    private fun digitInput(b:Bitmap,c:Candidate,ow:Int,oh:Int):ByteArray{
+    private fun digitInput(b:Bitmap,c:Candidate,ow:Int,oh:Int,source:Bitmap?=null):ByteArray{
         val z=c.box
         if(c.scaledW==0)return rgb(b,z[0],z[1],z[2],z[3],ow,oh,true)
         require(c.scaledW<=ow&&c.scaledH<=oh)
-        val crop=Bitmap.createBitmap(b,z[0],z[1],z[2],z[3])
+        val src=source?:b
+        val x=(z[0]*src.width.toLong()/368).toInt().coerceIn(0,src.width-1)
+        val y=(z[1]*src.height.toLong()/652).toInt().coerceIn(0,src.height-1)
+        val right=((z[0]+z[2])*src.width.toLong()/368).toInt().coerceIn(x+1,src.width)
+        val bottom=((z[1]+z[3])*src.height.toLong()/652).toInt().coerceIn(y+1,src.height)
+        val crop=Bitmap.createBitmap(src,x,y,right-x,bottom-y)
         val scaled=Bitmap.createScaledBitmap(crop,c.scaledW,c.scaledH,true)
         val canvas=Bitmap.createBitmap(ow,oh,Bitmap.Config.ARGB_8888)
         canvas.eraseColor(Color.BLACK)
@@ -68,14 +74,14 @@ class OnnxReplay(private val context:Context):AutoCloseable{
             return rgb(canvas,0,0,ow,oh,ow,oh,true)
         }finally{
             canvas.recycle()
-            if(scaled!==crop&&scaled!==b)scaled.recycle()
-            if(crop!==b)crop.recycle()
+            if(scaled!==crop&&scaled!==src)scaled.recycle()
+            if(crop!==src)crop.recycle()
         }
     }
     @Suppress("UNCHECKED_CAST")
-    private fun readVariants(b:Bitmap,name:String,candidates:List<Candidate>,ow:Int,oh:Int,chars:String,valid:(String)->Boolean,tag:String,regions:MutableList<Region>,diagnostics:MutableList<String>):String?{
+    private fun readVariants(b:Bitmap,name:String,candidates:List<Candidate>,ow:Int,oh:Int,chars:String,valid:(String)->Boolean,tag:String,regions:MutableList<Region>,diagnostics:MutableList<String>,source:Bitmap?=null):String?{
         val readings=candidates.mapNotNull{c->
-            val a=run(name,digitInput(b,c,ow,oh),oh,ow,"probs").first as Array<Array<FloatArray>>
+            val a=run(name,digitInput(b,c,ow,oh,source),oh,ow,"probs").first as Array<Array<FloatArray>>
             UnitDecode.ctc(a[0],chars,.0f)?.let{Reading(it.first,it.second,c)}
         }
         diagnostics.add(tag+": "+(if(readings.isEmpty())"sin texto" else readings.joinToString(" | "){"${it.text} ${(it.score*100).toInt()}%"}))
@@ -180,9 +186,8 @@ class OnnxReplay(private val context:Context):AutoCloseable{
     private fun card(b:Bitmap,box:IntArray,diagnostics:MutableList<String>?=null,tag:String="Carta"):String{
         fun rank(bytes:ByteArray):List<Pair<String,Double>>{
             val a=(run("card_embedder",bytes,72,56,"embeddings").first as Array<FloatArray>)[0]
-            fun norm(v:FloatArray)=sqrt(v.sumOf{(it*it).toDouble()})
             val na=norm(a);if(na<=0)return emptyList()
-            return refs.map{(n,v)->n to (a.indices.sumOf{(a[it]*v[it]).toDouble()}/(na*norm(v)))}.filter{it.second.isFinite()}.sortedByDescending{it.second}
+            return refs.map{(n,v,nv)->n to (a.indices.sumOf{(a[it]*v[it]).toDouble()}/(na*nv))}.filter{it.second.isFinite()}.sortedByDescending{it.second}
         }
         val direct=rgb(b,box[0],box[1],box[2],box[3],56,72)
         val scored=rank(direct)
@@ -217,7 +222,9 @@ class OnnxReplay(private val context:Context):AutoCloseable{
             val alternate=if(detailed){val adjusted=canonicalArena(b,replay,true);try{units(adjusted,threshold)}finally{adjusted.recycle()}}else emptyList()
             val detected=if(detailed)UnitDecode.combine(raw,alternate,threshold)else raw
             val zoom=if(detailed){val zoomed=zoomArena(b,replay);try{units(zoomed,threshold)}finally{zoomed.recycle()}}else emptyList()
-            val markers=MarkerScan.scan(b,replay)
+            val unitsEnd=android.os.SystemClock.elapsedRealtime()
+            val markers=MarkerScan.scan(b,replay,tall)
+            val markersEnd=android.os.SystemClock.elapsedRealtime()
             regions.add(Region("Arena",intArrayOf(0,if(replay)108 else 32,368,489),Color.CYAN))
             val hand=(0..3).map{i->
                 val box=if(replay)intArrayOf(49+i*49,585,45,48)else if(tall)intArrayOf(84+i*69,565,62,63)else intArrayOf(87+i*66,546,61,76)
@@ -226,6 +233,7 @@ class OnnxReplay(private val context:Context):AutoCloseable{
             val nextBox=if(replay)intArrayOf(7,607,36,35)else if(tall)intArrayOf(19,617,30,32)else intArrayOf(27,610,28,35)
             regions.add(Region("Sig.",nextBox,Color.CYAN))
             val next=card(b,nextBox,diagnostics,"Siguiente")
+            val cardsEnd=android.os.SystemClock.elapsedRealtime()
             val enemyCards=if(replay)(0..3).map{i->
                 val box=intArrayOf(49+i*49,43,45,48)
                 regions.add(Region("E${i+1}",box,Color.MAGENTA));card(b,box)
@@ -240,8 +248,13 @@ class OnnxReplay(private val context:Context):AutoCloseable{
             val towerStates=mutableListOf<String>()
             val hp=coords.mapIndexed{i,(x,y)->
                 val candidates=listOf(Candidate(intArrayOf(x-8,y-7,56,29)),Candidate(intArrayOf(x-3,y-4,44,17),62,24),Candidate(intArrayOf(x-5,y-5,49,20),68,27),Candidate(intArrayOf(x-10,y-10,62,32)))
-                val value=readVariants(b,"tower_hp_digits",candidates+ tightDigits(x-1,y-3,46,15,80,32),80,32,"0123456789",{it.length in 1..4&&(it.toIntOrNull()?:-1) in 1..9999},"T${i+1}",regions,diagnostics)
+                var value=readVariants(b,"tower_hp_digits",candidates+ tightDigits(x-1,y-3,46,15,80,32),80,32,"0123456789",{it.length in 1..4&&(it.toIntOrNull()?:-1) in 1..9999},"T${i+1}",regions,diagnostics)
                 val bar=barPresent(b,intArrayOf(x-10,y-10,62,32),i<2)
+                if(value==null&&bar){
+                    val highRes=tightDigits(x,y-2,42,14,80,32)+tightDigits(x-2,y-6,48,20,80,32)
+                    val recovered=readVariants(b,"tower_hp_digits",highRes,80,32,"0123456789",{it.length in 1..4&&(it.toIntOrNull()?:-1) in 1..9999},"T${i+1} original",regions,diagnostics,original)
+                    if(recovered!=null)value=recovered
+                }
                 val state=when{value!=null->"En pie";bar->"En pie · vida ?";rubbleLike(b,x+16,y)->"Posible destruida";else->"Desconocida"}
                 towerStates.add(state)
                 value
@@ -252,7 +265,9 @@ class OnnxReplay(private val context:Context):AutoCloseable{
                 if(!bar){regions.add(Region(if(i==0)"Rey rival" else "Rey propio",boxes[2].box,Color.YELLOW));null}
                 else readVariants(b,"tower_hp_digits",boxes,80,32,"0123456789",{it.length in 3..4&&(it.toIntOrNull()?:-1) in 1..9999},if(i==0)"Rey rival" else "Rey propio",regions,diagnostics)
             }
-            return Readout(detected,hand,e,t,hp,android.os.SystemClock.elapsedRealtime()-start,alternate,regions,diagnostics,if(replay)"Repetición" else "Partida normal",enemyCards,enemyElixir,raw,kings,next,towerStates,zoom,markers,detailed)
+            val end=android.os.SystemClock.elapsedRealtime()
+            val timings=linkedMapOf("arena" to unitsEnd-start,"marker_scan" to markersEnd-unitsEnd,"own_cards" to cardsEnd-markersEnd,"remaining_hud" to end-cardsEnd)
+            return Readout(detected,hand,e,t,hp,end-start,alternate,regions,diagnostics,if(replay)"Repetición" else "Partida normal",enemyCards,enemyElixir,raw,kings,next,towerStates,zoom,markers,detailed,timings)
         }finally{if(b!==original)b.recycle()}
     }
     override fun close(){sessions.values.forEach{it.close()};sessions.clear()}
