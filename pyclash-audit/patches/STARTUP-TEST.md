@@ -4,3 +4,5 @@ The test worker now uses only the native ADB screenshot command, never construct
 Close the previous test before running. If the previous version left display overrides, restore them manually before testing. Test uses same MSI upgrade identity as first startup test, explicit installer version 3.3.4. No device screenshots are saved or uploaded by the new capture worker. Existing upstream UI settings may be shared. Complete corresponding source and original license included.
 
 V2.1: native screenshot subprocess uses CREATE_NO_WINDOW on Windows to avoid console flashes. The mock-based test verifies the flag; visual verification on Windows is still required. No change to menu recognition or gameplay scope.
+
+V3.4.0: integrated Replay tab, saved-video sample navigation, manual labels for screens, cards, clock, elixir, units and towers, frame timing and visual difference, local JSON report. No automated classifier, no ONNX integration yet, no live decision assistance or gameplay; no device access in the replay module. Automated tests cover sampling, difference and report structure, not GUI or actual recognition accuracy.

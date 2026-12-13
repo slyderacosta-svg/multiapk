@@ -32,6 +32,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item ../pyclash-audit/patches/STARTUP-TEST.md MODIFICATIONS.md
           Copy-Item ../pyclash-audit/patches/native_capture_test.py pyclashbot/native_capture_test.py
+          Copy-Item ../pyclash-audit/patches/replay_lab.py pyclashbot/replay_lab.py
           uv run --no-project --python 3.12 python ../pyclash-audit/patches/prepare_startup_test.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --no-project --python 3.12 python -m compileall -q pyclashbot scripts/setup_msi.py
@@ -39,9 +40,12 @@ jobs:
       - name: Test native capture and image geometry
         working-directory: upstream
         run: uv run --group build python -m pyclashbot.native_capture_test
+      - name: Test offline replay lab
+        working-directory: upstream
+        run: uv run --group build python -m pyclashbot.replay_lab
       - name: Build MSI
         working-directory: upstream
-        run: uv run --group build scripts/setup_msi.py bdist_msi --target-version v3.3.4-native-test
+        run: uv run --group build scripts/setup_msi.py bdist_msi --target-version v3.4.0-replay-lab
       - name: Package corresponding source
         working-directory: upstream
         shell: pwsh
@@ -53,7 +57,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
-          name: pyclash-native-test-v2.1-windows
+          name: pyclash-replay-lab-v3.4-windows
           path: |
             upstream/dist/*.msi
             upstream/LICENSE

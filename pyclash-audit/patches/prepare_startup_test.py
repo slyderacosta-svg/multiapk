@@ -51,13 +51,16 @@ s = s[:start] + '''    def _on_adb_set_size(self) -> None:
 
 ''' + s[end:]
 p.write_text(s, encoding="utf-8")
+p = Path("pyclashbot/interface/ui.py")
+replace_once(p, '        self._create_misc_tab()', '        self._create_misc_tab()\\n        from pyclashbot.replay_lab import ReplayLab\\n        replay_tab = ttk.Frame(self.notebook)\\n        self.notebook.add(replay_tab, text="Replay")\\n        ttk.Button(replay_tab, text="Abrir laboratorio de repeticiones", command=lambda: ReplayLab(self)).pack(padx=12, pady=12)\\n        ttk.Label(replay_tab, text="Analiza videos guardados. Sin control del juego.").pack(padx=12, pady=8)')
+replace_once(p, '_NOTEBOOK_TAB_COUNT = 4', '_NOTEBOOK_TAB_COUNT = 5')
 p = Path("scripts/setup_msi.py")
 replace_once(p, 'PROJECT_NAME = "py-clash-bot"', 'PROJECT_NAME = "py-clash-startup-test"')
-replace_once(p, 'DESCRIPTION = "Automated Clash Royale"', 'DESCRIPTION = "Native display read-only test v2.1"')
+replace_once(p, 'DESCRIPTION = "Automated Clash Royale"', 'DESCRIPTION = "Native display and offline replay lab v3.4"')
 replace_once(p, 'UPGRADE_CODE = "{494bebef-6fc5-42e5-98c8-d0b2e339750e}"', 'UPGRADE_CODE = "{E2B50390-2B65-4A4D-B6D7-BB805F78E432}"')
 replace_once(p, '    uac_admin=True,', '    uac_admin=False,')
 replace_once(p, '        ROOT_DIR / "pyclashbot" / "__version__",', '        ROOT_DIR / "pyclashbot" / "__version__",\n        ROOT_DIR / "LICENSE",\n        ROOT_DIR / "MODIFICATIONS.md",')
-replace_once(p, '    name=PROJECT_NAME,', '    name=PROJECT_NAME,\n    version="3.3.4",')
+replace_once(p, '    name=PROJECT_NAME,', '    name=PROJECT_NAME,\n    version="3.4.0",')
 # Validate that the worker entrypoint cannot dispatch the game state loop.
 tree = ast.parse(Path("pyclashbot/bot/worker.py").read_text(encoding="utf-8"))
 worker = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "WorkerProcess")
