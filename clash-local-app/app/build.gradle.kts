@@ -10,6 +10,17 @@ android {
         versionName = "0.3.5"
         ndk { abiFilters += listOf("arm64-v8a","x86_64") }
     }
+    signingConfigs {
+        getByName("debug") {
+            System.getenv("CLASH_LOCAL_DEBUG_KEYSTORE")?.let {
+                storeFile = file(it)
+                storeType = "PKCS12"
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }

@@ -31,7 +31,6 @@ class ReplayActivity:Activity(){
     private var queue:List<android.net.Uri> = emptyList()
     private var queueIndex=0
     private lateinit var detailedMode:CheckBox
-    private val savedSuite by lazy{File(filesDir,"capture_suite")}
     private val historyDir by lazy{File(filesDir,"report_history").apply{mkdirs()}}
     @Volatile private var closing=false
     private val reportFile by lazy{AtomicFile(File(filesDir,"last_batch.json"))}
@@ -194,7 +193,7 @@ class ReplayActivity:Activity(){
         return md.digest().joinToString(""){ "%02x".format(it.toInt() and 255) }
     }
     private fun readBatchBitmap(uri:android.net.Uri):Bitmap=
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)){decoder,info,_->
+        ImageDecoder.decodeBitmap(if(uri.scheme=="file")ImageDecoder.createSource(File(requireNotNull(uri.path)))else ImageDecoder.createSource(contentResolver,uri)){decoder,info,_->
             decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
             val max=maxOf(info.size.width,info.size.height)
             if(max>2400){val f=2400.0/max;decoder.setTargetSize((info.size.width*f).toInt().coerceAtLeast(1),(info.size.height*f).toInt().coerceAtLeast(1))}
@@ -204,7 +203,7 @@ class ReplayActivity:Activity(){
         restoreQueue()
         if(queue.isEmpty()){batchInfo.text="Selecciona las capturas originales primero";return}
         val selected=queue.toList();val cut=(threshold.progress+10)/100f
-        val mode=layoutMode.selectedItemPosition
+        val mode=layoutMode.selectedItemPosition;val detailed=detailedMode.isChecked
         busy=true;batchInfo.text="Analizando 0 / ${selected.size}"
         status.text="Prueba por lotes local. Las imágenes no se envían a internet."
         worker.execute{
