@@ -25,6 +25,7 @@ replace_range("pyclashbot/bot/worker.py","    def run(self) -> None:","\n\nclass
             from pyclashbot.native_friendly import NativeFriendlyController, SessionStopped
             from pyclashbot.bot.fight import _fight_loop
             controller = NativeFriendlyController(self.jobs.get(UIField.ADB_SERIAL.value), self.shutdown_event)
+            controller.start_capture(logger)
             controller.wait_for_battle(logger)
             logger.change_status("Friendly test: original fight engine")
             _fight_loop(controller, logger, False, "Classic 1v1")
@@ -37,6 +38,7 @@ replace_range("pyclashbot/bot/worker.py","    def run(self) -> None:","\n\nclass
         finally:
             if controller is not None:
                 logger.log(controller.report())
+                controller.close()
             logger.log("Single match test ended. No matchmaking or restart.")
             logger.flush()
 ''')
@@ -66,6 +68,24 @@ replace_once("scripts/setup_msi.py",'    uac_admin=True,','    uac_admin=False,'
 replace_once("scripts/setup_msi.py",'        ROOT_DIR / "pyclashbot" / "__version__",','        ROOT_DIR / "pyclashbot" / "__version__",\n        ROOT_DIR / "LICENSE",\n        ROOT_DIR / "MODIFICATIONS.md",')
 replace_once("scripts/setup_msi.py",'"PY-CLA~1|py-clash-bot"','"PY-CLA~1|py-clash-startup-test"')
 replace_once("pyclashbot/bot/fight.py",'        elixir_amount = battle_strategy.select_elixir_amount()\n        wait_threshold, play_threshold = battle_strategy.get_thresholds()','        elixir_amount = battle_strategy.select_elixir_amount()\n        if getattr(emulator, "native_friendly", False):\n            elixir_amount = min(elixir_amount, 6)\n        wait_threshold, play_threshold = battle_strategy.get_thresholds()')
+# Separate actual completed plays from retries in session logs.
+p=Path("pyclashbot/bot/fight.py")
+s=p.read_text(encoding="utf-8")
+old='''        if play_a_card(emulator, logger, recording_flag, battle_strategy) is False:
+            logger.change_status("Failed to play a card, retrying...")
+        # play_time_taken = str(time.time() - play_start_time)[:4]
+        logger.change_status(
+            f"Made a play in {str(time.time() - play_start_time)[:4]}s",
+        )'''
+new='''        if play_a_card(emulator, logger, recording_flag, battle_strategy) is False:
+            logger.change_status("Failed to play a card, retrying...")
+        else:
+            logger.change_status(
+                f"Made a play in {str(time.time() - play_start_time)[:4]}s",
+            )'''
+if s.count(old)!=1:
+    raise RuntimeError("Unexpected upstream play logging")
+p.write_text(s.replace(old,new),encoding="utf-8")
 tree=ast.parse(Path("pyclashbot/bot/worker.py").read_text(encoding="utf-8"))
 worker=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="WorkerProcess")
 run=next(n for n in worker.body if isinstance(n,ast.FunctionDef) and n.name=="run")

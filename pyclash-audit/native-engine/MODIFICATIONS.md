@@ -5,3 +5,6 @@ Retains upstream fight loop, card fingerprints, placement groups and phase strat
 
 ## 3.6.0
 Read-only frame reuse for at most 350 ms after capture, cached remap tables, invalidation after every tap and fresh capture for each input; no change to the action boundaries. Native test elixir target capped at six as an experimental comparison. Added capture/decode, normalization, tap duration, cache hits, and visual hand-change telemetry. Visual change does not prove deployment. No claims about real-phone speed until measured. All previous single-match constraints retained.
+
+## 3.7.0
+Experimental H264 screenrecord over ADB using existing FFmpeg on PATH. Fixed 720x1600 video, physical dimensions from native startup capture, bounded latest-frame mailbox, receive-time freshness and post-input invalidation. No device-side capture timestamps: encoder/transport latency remains unmeasured. On startup failure use PNG; on mid-session stream interruption stop. Android screenrecord has a 180-second limit; this build stops at stream end. Running external scrcpy at the same time may consume an additional encoder. Tests simulate frames and input, not a physical phone. Failed plays no longer logged as successful. No strategy or classifier change.

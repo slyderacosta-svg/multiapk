@@ -11,6 +11,7 @@ import time
 import cv2
 import numpy as np
 from pyclashbot.native_capture_test import NativeCapture
+from pyclashbot.video_capture import VideoCapture, StreamUnavailable
 
 # Reference geometry for the 9:20 portrait layout, calibrated from local
 # recordings. Source units are normalized to 360 x 800.
@@ -112,6 +113,10 @@ class NativeFriendlyController:
 
     def __init__(self, serial, shutdown):
         self.capture=NativeCapture(serial)
+        self.stream=None
+        self.source='png'
+        self.device_shape=None
+        self.first_video=None
         self.serial=serial
         self.shutdown=shutdown
         self.started=time.monotonic()
@@ -131,6 +136,30 @@ class NativeFriendlyController:
         self.card_changes=0
         self.card_unconfirmed=0
 
+    def start_capture(self, logger):
+        # Calibrate physical input dimensions independently of encoded video size.
+        frame=self.capture.screenshot()
+        standardized(frame)
+        self.device_shape=frame.shape[:2]
+        video=VideoCapture(self.serial,self.shutdown)
+        try:
+            video.start()
+            first=video.screenshot(timeout=10.)
+            standardized(first)
+        except (OSError,ValueError,StreamUnavailable,SessionStopped) as err:
+            video.close()
+            self.ensure_running()
+            logger.log("V37 video startup unavailable; using PNG: "+str(err))
+            return
+        self.stream=video
+        self.source="h264"
+        self.first_video=first
+        logger.log("V37 video transport active 720x1600; receive freshness only, encoder latency not measured")
+
+    def close(self):
+        if self.stream is not None:
+            self.stream.close()
+
     def ensure_running(self):
         if self.shutdown.is_set() or time.monotonic()-self.started>420:
             raise SessionStopped("Session stopped or time limit reached.")
@@ -142,17 +171,33 @@ class NativeFriendlyController:
             self.cache_hits+=1
             return self.last
         start=time.monotonic()
-        self.raw=self.capture.screenshot()
-        captured=time.monotonic()
+        if self.stream is not None:
+            try:
+                if self.first_video is not None:
+                    # Do not use a startup frame that has already aged.
+                    self.first_video=None
+                self.raw=self.stream.screenshot()
+            except StreamUnavailable as err:
+                raise SessionStopped("Video feed interrupted; no further input: "+str(err)) from err
+            captured=self.stream.received
+        else:
+            self.raw=self.capture.screenshot()
+            captured=time.monotonic()
+            if self.device_shape is None:
+                self.device_shape=self.raw.shape[:2]
+            elif self.raw.shape[:2] != self.device_shape:
+                raise SessionStopped("Physical layout changed")
+        if self.device_shape is None:
+            raise SessionStopped("Physical dimensions not established")
         self.last=standardized(self.raw)
         self.canonical_frame=None
         self.captured_at=captured
         self.capture_count+=1
-        duration=captured-start
+        duration=max(0.,time.monotonic()-start)
         self.capture_seconds+=duration
         self.ensure_running()
-        LOG.info("V36 capture=%d transport_decode_ms=%.1f normalize_ms=%.1f",
-                 self.capture_count,duration*1000,(time.monotonic()-captured)*1000)
+        LOG.info("V37 capture=%d source=%s frame_wait_ms=%.1f received_age_ms=%.1f",
+                 self.capture_count,self.source,duration*1000,(time.monotonic()-captured)*1000)
         if self.pending_check is not None and battle_visible(self.last):
             index,before,placed_at=self.pending_check
             age=time.monotonic()-placed_at
@@ -160,20 +205,20 @@ class NativeFriendlyController:
             if diff>=18.:
                 self.card_changes+=1
                 self.pending_check=None
-                LOG.info("V36 visual hand change slot=%d mean_difference=%.1f elapsed_ms=%.1f (not deployment proof)",index,diff,age*1000)
+                LOG.info("V37 visual hand change slot=%d mean_difference=%.1f elapsed_ms=%.1f (not deployment proof)",index,diff,age*1000)
             elif age>=2.:
                 self.card_unconfirmed+=1
                 self.pending_check=None
-                LOG.info("V36 hand change unconfirmed slot=%d mean_difference=%.1f",index,diff)
+                LOG.info("V37 hand change unconfirmed slot=%d mean_difference=%.1f",index,diff)
         return self.last
 
     def report(self):
         if self.pending_check is not None:
             self.card_unconfirmed+=1
             self.pending_check=None
-        return ("V36 metrics captures=%d cache_hits=%d mean_capture_ms=%.1f taps=%d mean_tap_ms=%.1f "
+        return ("V37 metrics source=%s captures=%d cache_hits=%d mean_capture_ms=%.1f taps=%d mean_tap_ms=%.1f "
                 "visual_hand_changes=%d unconfirmed=%d" %
-                (self.capture_count,self.cache_hits,1000*self.capture_seconds/max(1,self.capture_count),
+                (self.source,self.capture_count,self.cache_hits,1000*self.capture_seconds/max(1,self.capture_count),
                  self.tap_count,1000*self.tap_seconds/max(1,self.tap_count),self.card_changes,self.card_unconfirmed))
 
     def wait_for_battle(self,logger):
@@ -208,7 +253,7 @@ class NativeFriendlyController:
                 raise SessionStopped("Card no longer confirmed available.")
             if self.pending_check is not None:
                 self.card_unconfirmed+=1
-                LOG.info("V36 previous hand change unconfirmed before next selection")
+                LOG.info("V37 previous hand change unconfirmed before next selection")
                 self.pending_check=None
             sx,sy=HAND_CENTERS[index],730
             self.selected_index=index
@@ -222,7 +267,7 @@ class NativeFriendlyController:
             self.selected=False
         else:
             raise SessionStopped("Unexpected action blocked.")
-        h,w=self.raw.shape[:2]
+        h,w=self.device_shape
         self.ensure_running()
         start=time.monotonic()
         try:
@@ -233,10 +278,12 @@ class NativeFriendlyController:
             # Never reuse a pre-input frame.
             self.captured_at=-1e9
             self.canonical_frame=None
+            if self.stream is not None:
+                self.stream.invalidate()
         elapsed=time.monotonic()-start
         self.tap_count+=1
         self.tap_seconds+=elapsed
-        LOG.info("V36 tap=%d phase=%s command_ms=%.1f",self.tap_count,
+        LOG.info("V37 tap=%d phase=%s command_ms=%.1f",self.tap_count,
                  "selection" if self.selected else "placement",elapsed*1000)
         if not self.selected and self.before_card is not None:
             self.pending_check=(self.selected_index,self.before_card,time.monotonic())
