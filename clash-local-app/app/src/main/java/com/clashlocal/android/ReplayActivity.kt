@@ -7,6 +7,11 @@ import android.widget.*
 import android.view.View
 import android.view.ViewGroup
 import java.util.concurrent.Executors
+import org.json.JSONObject
+import org.json.JSONArray
+import java.security.MessageDigest
+import android.util.AtomicFile
+import java.io.File
 
 class ReplayActivity:Activity(){
     private val worker=Executors.newSingleThreadExecutor()
@@ -25,6 +30,8 @@ class ReplayActivity:Activity(){
     private lateinit var batchInfo:TextView
     private var queue:List<android.net.Uri> = emptyList()
     private var queueIndex=0
+    @Volatile private var closing=false
+    private val reportFile by lazy{AtomicFile(File(filesDir,"last_batch.json"))}
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         window.setDecorFitsSystemWindows(true)
@@ -36,7 +43,7 @@ class ReplayActivity:Activity(){
         sc.requestApplyInsets()
         fun text(s:String,size:Float=16f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE);setPadding(0,10,0,10);root.addView(this)}
         fun button(s:String,act:()->Unit){root.addView(Button(this).apply{text=s;setOnClickListener{act()}})}
-        text("CLASH LOCAL 0.3.3",28f);text("Laboratorio visual · 100 % local")
+        text("CLASH LOCAL 0.3.4",28f);text("Laboratorio visual · 100 % local")
         text("Importa una captura original de una partida o repetición. Esta versión no controla el juego.")
         tall=CheckBox(this).apply{text="Pantalla alta (detección por formato; editable)";isChecked=true;setTextColor(Color.WHITE);root.addView(this)}
         text("Tipo de captura")
@@ -57,6 +64,9 @@ class ReplayActivity:Activity(){
         fun navButton(label:String,delta:Int){nav.addView(Button(this).apply{text=label;setOnClickListener{if(!busy&&queue.isNotEmpty()){queueIndex=(queueIndex+delta).coerceIn(0,queue.lastIndex);loadSelected()}}},LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.WRAP_CONTENT,1f))}
         navButton("Anterior",-1);navButton("Siguiente",1);root.addView(nav)
         button("Reabrir conjunto guardado"){if(!busy){queue=getPreferences(0).getString("suite","").orEmpty().lines().filter{it.isNotBlank()}.map{android.net.Uri.parse(it)};queueIndex=0;if(queue.isNotEmpty())loadSelected() else batchInfo.text="No hay conjunto guardado"}}
+        button("Analizar conjunto completo"){startBatch()}
+        button("Exportar resultados JSON"){if(!busy)exportBatch()}
+        button("Copiar resultados"){if(!busy)copyBatch()}
         status=text("Sin análisis todavía")
         preview=ImageView(this).apply{adjustViewBounds=true;maxHeight=620;scaleType=ImageView.ScaleType.FIT_CENTER;root.addView(this)}
         diagnostics=text("Marcadores de tropas aproximados. Recortes: verde = lectura aceptada; amarillo = no confirmada; cian = región de modelo.")
@@ -67,6 +77,18 @@ class ReplayActivity:Activity(){
     @Deprecated("Activity result")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==102){
+            if(resultCode==RESULT_OK){
+                val dest=data?.data?:return
+                try{
+                    val bytes=reportFile.readFully()
+                    contentResolver.openOutputStream(dest,"wt")?.use{it.write(bytes)}
+                        ?:throw java.io.IOException("No se pudo abrir el archivo")
+                    batchInfo.text="Informe JSON exportado"
+                }catch(e:Exception){batchInfo.text="Error al exportar: ${e.message}"}
+            }
+            return
+        }
         if(requestCode!=101||resultCode!=RESULT_OK||busy)return
         val items=data?.clipData
         queue=if(items!=null)(0 until items.itemCount).map{items.getItemAt(it).uri}.distinct().take(60)else listOfNotNull(data?.data)
@@ -115,6 +137,88 @@ class ReplayActivity:Activity(){
             }catch(t:Throwable){runOnUiThread{if(!isDestroyed){busy=false;status.text="Error de modelo: ${t.message}";arena.marks=emptyList();arena.invalidate()}}}
         }
     }
+    private fun restoreQueue(){
+        if(queue.isEmpty())queue=getPreferences(0).getString("suite","").orEmpty().lines().filter{it.isNotBlank()}.map{android.net.Uri.parse(it)}
+    }
+    private fun exportBatch(){
+        if(!reportFile.baseFile.exists()){batchInfo.text="Primero analiza el conjunto completo";return}
+        val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .putExtra(Intent.EXTRA_TITLE,"Clash-Local-v0.3.4-Resultados.json")
+        startActivityForResult(intent,102)
+    }
+    private fun copyBatch(){
+        try{
+            val report=String(reportFile.readFully(),Charsets.UTF_8)
+            val clipboard=getSystemService(android.content.ClipboardManager::class.java)
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Clash Local resultados",report))
+            batchInfo.text="Informe copiado. Puedes pegarlo en ChatGPT."
+        }catch(e:Exception){batchInfo.text="No hay informe disponible: ${e.message}"}
+    }
+    private fun digest(uri:android.net.Uri):String{
+        val md=MessageDigest.getInstance("SHA-256")
+        contentResolver.openInputStream(uri)?.use{input->
+            val buffer=ByteArray(65536)
+            while(true){val n=input.read(buffer);if(n<0)break;if(n>0)md.update(buffer,0,n)}
+        }?:throw java.io.IOException("No se pudo leer la captura")
+        return md.digest().joinToString(""){ "%02x".format(it.toInt() and 255) }
+    }
+    private fun readBatchBitmap(uri:android.net.Uri):Bitmap=
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)){decoder,info,_->
+            decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+            val max=maxOf(info.size.width,info.size.height)
+            if(max>2400){val f=2400.0/max;decoder.setTargetSize((info.size.width*f).toInt().coerceAtLeast(1),(info.size.height*f).toInt().coerceAtLeast(1))}
+        }
+    private fun startBatch(){
+        if(busy)return
+        restoreQueue()
+        if(queue.isEmpty()){batchInfo.text="Selecciona las capturas originales primero";return}
+        val selected=queue.toList();val cut=(threshold.progress+10)/100f
+        val mode=layoutMode.selectedItemPosition
+        busy=true;batchInfo.text="Analizando 0 / ${selected.size}"
+        status.text="Prueba por lotes local. Las imágenes no se envían a internet."
+        worker.execute{
+            val samples=JSONArray()
+            var errors=0
+            try{
+                val models=model?:OnnxReplay(this).also{model=it}
+                for((index,uri) in selected.withIndex()){
+                    if(closing)break
+                    val item=JSONObject().put("index",index+1)
+                    try{
+                        item.put("sha256",digest(uri))
+                        val image=readBatchBitmap(uri)
+                        try{
+                            require(image.height>image.width){"La captura debe ser vertical"}
+                            val profile=image.height.toFloat()/image.width>=1.95f
+                            item.put("width",image.width).put("height",image.height).put("tall",profile)
+                            val result=models.analyze(image,cut,profile,mode)
+                            item.put("result",BatchReport.result(result))
+                        }finally{image.recycle()}
+                    }catch(e:Exception){errors++;item.put("error",e.javaClass.simpleName+": "+(e.message?: "").take(300))}
+                    samples.put(item)
+                    runOnUiThread{if(!isDestroyed)batchInfo.text="Analizando ${index+1} / ${selected.size} · errores: $errors"}
+                }
+                val report=JSONObject().put("schema_version",1).put("app_version","0.3.4")
+                    .put("created_at_epoch_ms",System.currentTimeMillis())
+                    .put("android_sdk",android.os.Build.VERSION.SDK_INT)
+                    .put("device_model",android.os.Build.MODEL)
+                    .put("confidence_threshold",cut.toDouble())
+                    .put("layout_mode",listOf("auto","normal","replay")[mode])
+                    .put("requested",selected.size).put("processed",samples.length())
+                    .put("errors",errors).put("complete",samples.length()==selected.size)
+                    .put("samples",samples)
+                val stream=reportFile.startWrite()
+                try{stream.write(report.toString(2).toByteArray(Charsets.UTF_8));reportFile.finishWrite(stream)}
+                catch(t:Throwable){reportFile.failWrite(stream);throw t}
+                runOnUiThread{if(!isDestroyed){
+                    busy=false
+                    batchInfo.text="Informe listo: ${samples.length()} / ${selected.size} · errores: $errors"
+                    status.text="Pulsa Exportar resultados JSON o Copiar resultados. Se conservó el último informe localmente."
+                }}
+            }catch(t:Throwable){runOnUiThread{if(!isDestroyed){busy=false;batchInfo.text="Error en lote: ${t.message}";status.text="No se reemplazó el informe anterior si no terminó la escritura."}}}
+        }
+    }
     private var overlay:Bitmap?=null
     private fun showMap(){val r=last?:return;arena.marks=if(alternateToggle.isChecked)r.alternate else r.units;arena.invalidate()}
     private fun showRegions(b:Bitmap,result:Readout){
@@ -140,7 +244,7 @@ class ReplayActivity:Activity(){
         }
         preview.setImageBitmap(marked);overlay?.recycle();overlay=marked
     }
-    override fun onDestroy(){preview.setImageDrawable(null);overlay?.recycle();worker.execute{model?.close();current?.recycle()};worker.shutdown();super.onDestroy()}
+    override fun onDestroy(){closing=true;preview.setImageDrawable(null);overlay?.recycle();worker.execute{model?.close();current?.recycle()};worker.shutdown();super.onDestroy()}
     private class Grid(c:android.content.Context):View(c){
         var marks:List<UnitMark> = emptyList();private val p=Paint(3)
         override fun onDraw(c:Canvas){
