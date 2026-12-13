@@ -1,0 +1,56 @@
+name: Clash Local Android
+on:
+  push:
+    branches: [clash-local]
+    paths:
+      - 'clash-local-app/**'
+      - '.github/workflows/clash-local-android.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Fetch pinned MIT model and card assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p clash-local-app/app/src/main/assets
+          git init /tmp/clash-commander
+          git -C /tmp/clash-commander remote add origin https://github.com/youssofal/Clash-Commander.git
+          git -C /tmp/clash-commander fetch --depth=1 origin d627a26f5b6ac2d0c85f7b4a3cd25da9cceb0cc2
+          git -C /tmp/clash-commander checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/clash-commander rev-parse HEAD)" = d627a26f5b6ac2d0c85f7b4a3cd25da9cceb0cc2
+          for file in card_classifier.ptl card_classes.json card-data.json; do
+            cp "/tmp/clash-commander/app/src/main/assets/$file" clash-local-app/app/src/main/assets/
+          done
+          cp /tmp/clash-commander/LICENSE clash-local-app/app/src/main/assets/UPSTREAM-LICENSE.txt
+          test "$(wc -c < clash-local-app/app/src/main/assets/card_classifier.ptl)" -gt 1000000
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Test and build APK
+        working-directory: clash-local-app
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clash-Local-debug
+          path: clash-local-app/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Upload unit test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clash-Local-tests
+          path: clash-local-app/app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
