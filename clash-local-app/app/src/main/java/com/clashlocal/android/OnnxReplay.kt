@@ -11,7 +11,7 @@ import ai.onnxruntime.*
 import java.nio.ByteBuffer
 import kotlin.math.sqrt
 
-data class Readout(val units:List<UnitMark>,val cards:List<String>,val elixir:String?,val timer:String?,val hp:List<String?>,val ms:Long,val alternate:List<UnitMark>,val regions:List<Region>,val diagnostics:List<String>,val profile:String,val enemyCards:List<String>,val enemyElixir:String?,val original:List<UnitMark>,val kings:List<String?>,val nextCard:String,val towerStates:List<String>,val zoom:List<UnitMark>,val unknownMarkers:List<VisualMarker> = emptyList(),val detailed:Boolean=false,val timings:Map<String,Long> = emptyMap())
+data class Readout(val units:List<UnitMark>,val cards:List<String>,val elixir:String?,val timer:String?,val hp:List<String?>,val ms:Long,val alternate:List<UnitMark>,val regions:List<Region>,val diagnostics:List<String>,val profile:String,val enemyCards:List<String>,val enemyElixir:String?,val original:List<UnitMark>,val kings:List<String?>,val nextCard:String,val towerStates:List<String>,val zoom:List<UnitMark>,val unknownMarkers:List<VisualMarker> = emptyList(),val detailed:Boolean=false,val timings:Map<String,Long> = emptyMap(),val hudAdaptive:Boolean=true)
 data class Region(val label:String,val box:IntArray,val color:Int)
 class OnnxReplay(private val context:Context):AutoCloseable{
     private val env=OrtEnvironment.getEnvironment()
@@ -79,11 +79,16 @@ class OnnxReplay(private val context:Context):AutoCloseable{
         }
     }
     @Suppress("UNCHECKED_CAST")
-    private fun readVariants(b:Bitmap,name:String,candidates:List<Candidate>,ow:Int,oh:Int,chars:String,valid:(String)->Boolean,tag:String,regions:MutableList<Region>,diagnostics:MutableList<String>,source:Bitmap?=null):String?{
-        val readings=candidates.mapNotNull{c->
+    private fun readVariants(b:Bitmap,name:String,candidates:List<Candidate>,ow:Int,oh:Int,chars:String,valid:(String)->Boolean,tag:String,regions:MutableList<Region>,diagnostics:MutableList<String>,source:Bitmap?=null,adaptive:Boolean=false):String?{
+        val readings=mutableListOf<Reading>()
+        var checked=0
+        for(c in candidates){
+            checked++
             val a=run(name,digitInput(b,c,ow,oh,source),oh,ow,"probs").first as Array<Array<FloatArray>>
-            UnitDecode.ctc(a[0],chars,.0f)?.let{Reading(it.first,it.second,c)}
+            UnitDecode.ctc(a[0],chars,.0f)?.let{readings.add(Reading(it.first,it.second,c))}
+            if(adaptive&&HudPolicy.earlyAgreement(readings.filter{valid(it.text)}.map{it.text to it.score},name=="tower_hp_digits")!=null)break
         }
+        if(adaptive&&checked<candidates.size)diagnostics.add(tag+" · recortes ejecutados: $checked/${candidates.size}")
         diagnostics.add(tag+": "+(if(readings.isEmpty())"sin texto" else readings.joinToString(" | "){"${it.text} ${(it.score*100).toInt()}%"}))
         val usable=readings.mapNotNull{r->
             if(valid(r.text))r.text to r.score
@@ -210,7 +215,7 @@ class OnnxReplay(private val context:Context):AutoCloseable{
         return "?"
     }
     @Suppress("UNCHECKED_CAST")
-    fun analyze(original:Bitmap,threshold:Float,tall:Boolean,mode:Int=0,detailed:Boolean=false):Readout{
+    fun analyze(original:Bitmap,threshold:Float,tall:Boolean,mode:Int=0,detailed:Boolean=false,adaptiveHud:Boolean=true):Readout{
         val start=android.os.SystemClock.elapsedRealtime()
         val b=Bitmap.createScaledBitmap(original,368,652,true)
         try{
@@ -243,12 +248,13 @@ class OnnxReplay(private val context:Context):AutoCloseable{
             if(!replay)regions.add(Region("Elixir",elixirBox,if(e==null)Color.YELLOW else Color.GREEN))
             val enemyElixir=if(replay)replayElixir(b,25,"Elixir rival",regions,diagnostics)else null
             val timer=if(replay)tightDigits(307,101,58,22,64,40)else if(tall)listOf(Candidate(intArrayOf(304,24,64,37)),Candidate(intArrayOf(310,35,55,22),60,26),Candidate(intArrayOf(313,37,50,19),60,23),Candidate(intArrayOf(304,28,64,32)))else listOf(Candidate(intArrayOf(304,31,64,37)),Candidate(intArrayOf(309,40,59,25),64,29),Candidate(intArrayOf(311,43,55,20),60,23))
-            val t=readVariants(b,"timer_digits",timer,64,40,"0123456789:+",{Regex("\\+?\\d:[0-5]\\d").matches(it)},"Reloj",regions,diagnostics)
+            val t=readVariants(b,"timer_digits",timer,64,40,"0123456789:+",{Regex("\\+?\\d:[0-5]\\d").matches(it)},"Reloj",regions,diagnostics,adaptive=adaptiveHud&&!detailed)
             val coords=if(replay)listOf(60 to 184,277 to 184,60 to 474,277 to 474)else if(tall)listOf(60 to 110,277 to 110,60 to 398,277 to 398)else listOf(65 to 110,245 to 110,65 to 406,245 to 406)
             val towerStates=mutableListOf<String>()
             val hp=coords.mapIndexed{i,(x,y)->
                 val candidates=listOf(Candidate(intArrayOf(x-8,y-7,56,29)),Candidate(intArrayOf(x-3,y-4,44,17),62,24),Candidate(intArrayOf(x-5,y-5,49,20),68,27),Candidate(intArrayOf(x-10,y-10,62,32)))
-                var value=readVariants(b,"tower_hp_digits",candidates+ tightDigits(x-1,y-3,46,15,80,32),80,32,"0123456789",{it.length in 1..4&&(it.toIntOrNull()?:-1) in 1..9999},"T${i+1}",regions,diagnostics)
+                val ordered=if(adaptiveHud&&!detailed)listOf(candidates[3],candidates[1],candidates[0],candidates[2])else candidates
+                var value=readVariants(b,"tower_hp_digits",ordered+ tightDigits(x-1,y-3,46,15,80,32),80,32,"0123456789",{it.length in 1..4&&(it.toIntOrNull()?:-1) in 1..9999},"T${i+1}",regions,diagnostics,adaptive=adaptiveHud&&!detailed)
                 val bar=barPresent(b,intArrayOf(x-10,y-10,62,32),i<2)
                 if(value==null&&bar){
                     val highRes=tightDigits(x,y-2,42,14,80,32)+tightDigits(x-2,y-6,48,20,80,32)
@@ -267,7 +273,7 @@ class OnnxReplay(private val context:Context):AutoCloseable{
             }
             val end=android.os.SystemClock.elapsedRealtime()
             val timings=linkedMapOf("arena" to unitsEnd-start,"marker_scan" to markersEnd-unitsEnd,"own_cards" to cardsEnd-markersEnd,"remaining_hud" to end-cardsEnd)
-            return Readout(detected,hand,e,t,hp,end-start,alternate,regions,diagnostics,if(replay)"Repetición" else "Partida normal",enemyCards,enemyElixir,raw,kings,next,towerStates,zoom,markers,detailed,timings)
+            return Readout(detected,hand,e,t,hp,end-start,alternate,regions,diagnostics,if(replay)"Repetición" else "Partida normal",enemyCards,enemyElixir,raw,kings,next,towerStates,zoom,markers,detailed,timings,adaptiveHud&&!detailed)
         }finally{if(b!==original)b.recycle()}
     }
     override fun close(){sessions.values.forEach{it.close()};sessions.clear()}

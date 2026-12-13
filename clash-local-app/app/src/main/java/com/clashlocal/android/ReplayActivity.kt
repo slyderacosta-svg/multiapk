@@ -33,6 +33,8 @@ class ReplayActivity:Activity(){
     private var currentHash:String?=null
     private val annotations by lazy{getSharedPreferences("manual_references",MODE_PRIVATE)}
     private lateinit var detailedMode:CheckBox
+    private lateinit var auditMode:CheckBox
+    private val baselineFile by lazy{AtomicFile(File(filesDir,"comparison_baseline.json"))}
     private val historyDir by lazy{File(filesDir,"report_history").apply{mkdirs()}}
     @Volatile private var closing=false
     private val reportFile by lazy{AtomicFile(File(filesDir,"last_batch.json"))}
@@ -47,7 +49,7 @@ class ReplayActivity:Activity(){
         sc.requestApplyInsets()
         fun text(s:String,size:Float=16f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE);setPadding(0,10,0,10);root.addView(this)}
         fun button(s:String,act:()->Unit){root.addView(Button(this).apply{text=s;setOnClickListener{act()}})}
-        text("CLASH LOCAL 0.3.6",28f);text("Laboratorio visual · 100 % local")
+        text("CLASH LOCAL 0.4.0",28f);text("Laboratorio visual · 100 % local")
         text("Importa una captura original de una partida o repetición. Esta versión no controla el juego.")
         tall=CheckBox(this).apply{text="Pantalla alta (detección por formato; editable)";isChecked=true;setTextColor(Color.WHITE);root.addView(this)}
         text("Tipo de captura")
@@ -56,6 +58,7 @@ class ReplayActivity:Activity(){
             root.addView(this)
         }
         detailedMode=CheckBox(this).apply{text="Diagnóstico extendido (contraste y zoom)";setTextColor(Color.WHITE);isChecked=false;root.addView(this)}
+        auditMode=CheckBox(this).apply{text="Auditoría A/B: comparar HUD adaptativo con exhaustivo";setTextColor(Color.WHITE);isChecked=true;root.addView(this)}
         val caption=text("Confianza mínima: 40%")
         threshold=SeekBar(this).apply{max=80;progress=30;root.addView(this);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
             override fun onProgressChanged(s:SeekBar?,p:Int,from:Boolean){caption.text="Confianza mínima: ${p+10}%"}
@@ -71,6 +74,9 @@ class ReplayActivity:Activity(){
         button("Reabrir conjunto guardado"){if(!busy){queue=emptyList();restoreQueue();queueIndex=0;if(queue.isNotEmpty())loadSelected() else batchInfo.text="No hay conjunto guardado"}}
         button("Anotar referencia de esta captura"){annotateCurrent()}
         button("Analizar conjunto completo"){startBatch()}
+        button("Importar informe anterior para comparar"){if(!busy)startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE),103)}
+        button("Exportar respaldo de pruebas ZIP"){if(!busy)requestBackup()}
+        button("Importar respaldo de pruebas ZIP"){if(!busy)startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE),105)}
         button("Exportar resultados JSON"){if(!busy)exportBatch()}
         button("Copiar resultados"){if(!busy)copyBatch()}
         status=text("Sin análisis todavía")
@@ -84,6 +90,10 @@ class ReplayActivity:Activity(){
     @Deprecated("Activity result")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode in 103..105){
+            if(resultCode==RESULT_OK&&!busy)data?.data?.let{uri->when(requestCode){103->importBaseline(uri);104->exportBackup(uri);105->importBackup(uri)}}
+            return
+        }
         if(requestCode==102){
             if(resultCode==RESULT_OK){
                 val dest=data?.data?:return
@@ -178,15 +188,16 @@ class ReplayActivity:Activity(){
         val r=last
         if(busy||hash==null||r==null){status.text="Primero analiza la captura individual";return}
         val saved=reference(hash)
-        val labels=listOf("Carta 1","Carta 2","Carta 3","Carta 4","Siguiente carta","Notas: tropas, torres o errores")
-        val keys=listOf("card_1","card_2","card_3","card_4","next_card","notes")
+        val labels=listOf("Carta 1","Carta 2","Carta 3","Carta 4","Siguiente carta","Reloj (m:ss)","Elixir","Torre rival izquierda","Torre rival derecha","Torre propia izquierda","Torre propia derecha","Rey rival","Rey propio","Notas: tropas o errores")
+        val keys=listOf("card_1","card_2","card_3","card_4","next_card","clock","elixir","enemy_left","enemy_right","ally_left","ally_right","enemy_king","ally_king","notes")
+        val hints=r.cards+listOf(r.nextCard,r.timer?:"?",r.elixir?:"?")+r.hp.map{it?:"?"}+r.kings.map{it?:"?"}+listOf("Anota solo lo que puedas verificar. Usa 0 para torre destruida confirmada.")
         val body=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,8,24,8)}
         val fields=labels.mapIndexed{i,label->
             body.addView(TextView(this).apply{text=label})
             EditText(this).apply{
-                hint=if(i<4)r.cards[i] else if(i==4)r.nextCard else "Escribe solo lo que puedas verificar"
-                setText(saved.optString(keys[i],""));maxLines=if(i==5)4 else 1
-                filters=arrayOf(android.text.InputFilter.LengthFilter(if(i==5)1000 else 80))
+                hint=hints[i]
+                setText(saved.optString(keys[i],""));maxLines=if(i==keys.lastIndex)4 else 1
+                filters=arrayOf(android.text.InputFilter.LengthFilter(if(i==keys.lastIndex)1000 else 80))
                 body.addView(this)
             }
         }
@@ -200,6 +211,83 @@ class ReplayActivity:Activity(){
                 batchInfo.text="Referencia guardada. Se incluirá al analizar el conjunto de nuevo."
             }.show()
     }
+    private fun importBaseline(uri:android.net.Uri){
+        busy=true
+        worker.execute{
+            try{
+                val bytes=contentResolver.openInputStream(uri)?.use{SuiteArchive.readLimited(it,4L*1024*1024)}?:error("No se pudo abrir informe")
+                val obj=JSONObject(String(bytes,Charsets.UTF_8));require(obj.optInt("schema_version")==1&&obj.has("samples"))
+                require(obj.getJSONArray("samples").length() in 1..60)
+                val out=baselineFile.startWrite()
+                try{out.write(bytes);baselineFile.finishWrite(out)}catch(t:Throwable){baselineFile.failWrite(out);throw t}
+                runOnUiThread{if(!isDestroyed){busy=false;batchInfo.text="Informe base importado: ${obj.optString("app_version")}"}}
+            }catch(e:Exception){runOnUiThread{if(!isDestroyed){busy=false;batchInfo.text="No se importó: ${e.message}"}}}
+        }
+    }
+    private fun requestBackup(){
+        restoreQueue()
+        if(queue.isEmpty()){batchInfo.text="No hay capturas para respaldar";return}
+        startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,"Clash-Local-Conjunto.zip"),104)
+    }
+    private fun exportBackup(uri:android.net.Uri){
+        restoreQueue();val selected=queue.toList()
+        if(selected.isEmpty())return
+        busy=true;batchInfo.text="Creando respaldo local…"
+        worker.execute{
+            try{
+                val metadata=JSONArray()
+                contentResolver.openOutputStream(uri,"wt")?.use{out->
+                    java.util.zip.ZipOutputStream(out).use{zip->
+                        for((i,src) in selected.withIndex()){
+                            val hash=digest(src);val name="capture_${i+1}.img"
+                            zip.putNextEntry(java.util.zip.ZipEntry(name))
+                            contentResolver.openInputStream(src)?.use{SuiteArchive.copyLimited(it,zip,SuiteArchive.MAX_IMAGE)}?:error("Captura no disponible")
+                            zip.closeEntry()
+                            metadata.put(JSONObject().put("name",name).put("sha256",hash).put("reference",reference(hash)))
+                        }
+                        val manifest=JSONObject().put("format",1).put("captures",metadata)
+                        zip.putNextEntry(java.util.zip.ZipEntry("manifest.json"));zip.write(manifest.toString().toByteArray(Charsets.UTF_8));zip.closeEntry()
+                        if(reportFile.baseFile.exists()){
+                            zip.putNextEntry(java.util.zip.ZipEntry("baseline.json"));zip.write(reportFile.readFully());zip.closeEntry()
+                        }
+                    }
+                }?:error("No se pudo escribir respaldo")
+                runOnUiThread{if(!isDestroyed){busy=false;batchInfo.text="Respaldo exportado: ${selected.size} capturas y referencias. Guárdalo en privado."}}
+            }catch(e:Exception){runOnUiThread{if(!isDestroyed){busy=false;batchInfo.text="Error al exportar respaldo: ${e.message}"}}}
+        }
+    }
+    private fun importBackup(uri:android.net.Uri){
+        busy=true;batchInfo.text="Validando respaldo…"
+        worker.execute{
+            val stage=File(filesDir,"suite_"+System.currentTimeMillis())
+            var committed=false
+            try{
+                check(stage.mkdirs())
+                val restored=contentResolver.openInputStream(uri)?.use{SuiteArchive.restore(it,stage)}?:error("No se pudo abrir respaldo")
+                val kept=restored.captures.map{android.net.Uri.fromFile(it.file)}
+                // Decode header before changing the saved queue.
+                for(u in kept){
+                    val image=readBatchBitmap(u)
+                    try{require(image.height>image.width){"Captura no vertical"}}finally{image.recycle()}
+                }
+                val prefs=getPreferences(0);val old=prefs.getString("suite_folder",null)
+                val edit=annotations.edit()
+                restored.captures.forEach{edit.putString(it.sha,it.reference.toString())}
+                check(edit.commit())
+                restored.baseline?.let{bytes->
+                    val out=baselineFile.startWrite()
+                    try{out.write(bytes);baselineFile.finishWrite(out)}catch(t:Throwable){baselineFile.failWrite(out);throw t}
+                }
+                check(prefs.edit().putString("suite",kept.joinToString("\n")).putString("suite_folder",stage.name).commit())
+                committed=true
+                if(old!=null&&old.startsWith("suite_")&&old!=stage.name)File(filesDir,old).deleteRecursively()
+                runOnUiThread{if(!isDestroyed){queue=kept;queueIndex=0;busy=false;batchInfo.text="Respaldo recuperado: ${kept.size} capturas";loadSelected()}}
+            }catch(e:Exception){
+                if(!committed)stage.deleteRecursively()
+                runOnUiThread{if(!isDestroyed){busy=false;batchInfo.text="No se restauró el respaldo: ${e.message}"}}
+            }
+        }
+    }
     private fun restoreQueue(){
         if(queue.isEmpty())queue=getPreferences(0).getString("suite","").orEmpty().lines().filter{it.isNotBlank()}.map{android.net.Uri.parse(it)}
     }
@@ -207,7 +295,7 @@ class ReplayActivity:Activity(){
         if(!reportFile.baseFile.exists()){batchInfo.text="Primero analiza el conjunto completo";return}
         val intent=Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json")
             .addCategory(Intent.CATEGORY_OPENABLE)
-            .putExtra(Intent.EXTRA_TITLE,"Clash-Local-v0.3.6-Resultados.json")
+            .putExtra(Intent.EXTRA_TITLE,"Clash-Local-v0.4.0-Resultados.json")
         startActivityForResult(intent,102)
     }
     private fun copyBatch(){
@@ -237,7 +325,7 @@ class ReplayActivity:Activity(){
         restoreQueue()
         if(queue.isEmpty()){batchInfo.text="Selecciona las capturas originales primero";return}
         val selected=queue.toList();val cut=(threshold.progress+10)/100f
-        val mode=layoutMode.selectedItemPosition;val detailed=detailedMode.isChecked
+        val mode=layoutMode.selectedItemPosition;val detailed=detailedMode.isChecked;val audit=auditMode.isChecked&&!detailed
         busy=true;batchInfo.text="Analizando 0 / ${selected.size}"
         status.text="Prueba por lotes local. Las imágenes no se envían a internet."
         worker.execute{
@@ -259,21 +347,29 @@ class ReplayActivity:Activity(){
                             val profile=image.height.toFloat()/image.width>=1.95f
                             item.put("width",image.width).put("height",image.height).put("tall",profile)
                             val result=models.analyze(image,cut,profile,mode,detailed)
-                            item.put("result",BatchReport.result(result))
+                            val prediction=BatchReport.result(result)
+                            item.put("result",prediction)
+                            if(audit){
+                                val full=models.analyze(image,cut,profile,mode,detailed,adaptiveHud=false)
+                                item.put("hud_audit",LabEvaluation.audit(prediction,BatchReport.result(full)))
+                            }
                         }finally{image.recycle()}
                     }catch(e:Exception){errors++;item.put("error",e.javaClass.simpleName+": "+(e.message?: "").take(300))}
                     samples.put(item)
                     runOnUiThread{if(!isDestroyed)batchInfo.text="Analizando ${index+1} / ${selected.size} · errores: $errors"}
                 }
-                val report=JSONObject().put("schema_version",1).put("app_version","0.3.6")
+                val report=JSONObject().put("schema_version",1).put("app_version","0.4.0")
                     .put("created_at_epoch_ms",System.currentTimeMillis())
                     .put("android_sdk",android.os.Build.VERSION.SDK_INT)
                     .put("device_model",android.os.Build.MODEL)
-                    .put("confidence_threshold",cut.toDouble()).put("detailed_mode",detailed)
+                    .put("confidence_threshold",cut.toDouble()).put("detailed_mode",detailed).put("hud_ab_audit",audit)
                     .put("layout_mode",listOf("auto","normal","replay")[mode])
                     .put("requested",selected.size).put("processed",samples.length())
                     .put("errors",errors).put("complete",samples.length()==selected.size)
                     .put("samples",samples)
+                report.put("evaluation",LabEvaluation.evaluate(report))
+                val baseline=try{JSONObject(String(baselineFile.readFully(),Charsets.UTF_8))}catch(_:Exception){try{JSONObject(String(reportFile.readFully(),Charsets.UTF_8))}catch(_:Exception){null}}
+                if(baseline!=null)report.put("baseline_comparison",LabEvaluation.compare(baseline,report))
                 if(reportFile.baseFile.exists()){
                     try{
                         val previous=reportFile.readFully()
@@ -288,7 +384,7 @@ class ReplayActivity:Activity(){
                 runOnUiThread{if(!isDestroyed){
                     busy=false
                     batchInfo.text="Informe listo: ${samples.length()} / ${selected.size} · errores: $errors"
-                    status.text="Pulsa Exportar resultados JSON o Copiar resultados. Se conservó el último informe localmente."
+                    status.text=LabEvaluation.summary(report)+"\nPulsa Exportar resultados JSON. Se conservó el informe localmente."
                 }}
             }catch(t:Throwable){runOnUiThread{if(!isDestroyed){busy=false;batchInfo.text="Error en lote: ${t.message}";status.text="No se reemplazó el informe anterior si no terminó la escritura."}}}
         }
