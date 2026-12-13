@@ -21,6 +21,7 @@ class ReplayActivity:Activity(){
     private lateinit var arena:Grid
     private lateinit var threshold:SeekBar
     private lateinit var tall:CheckBox
+    private lateinit var layoutMode:Spinner
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         window.setDecorFitsSystemWindows(true)
@@ -32,9 +33,14 @@ class ReplayActivity:Activity(){
         sc.requestApplyInsets()
         fun text(s:String,size:Float=16f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE);setPadding(0,10,0,10);root.addView(this)}
         fun button(s:String,act:()->Unit){root.addView(Button(this).apply{text=s;setOnClickListener{act()}})}
-        text("CLASH LOCAL 0.3.1",28f);text("Laboratorio visual · 100 % local")
+        text("CLASH LOCAL 0.3.2",28f);text("Laboratorio visual · 100 % local")
         text("Importa una captura original de una partida o repetición. Esta versión no controla el juego.")
         tall=CheckBox(this).apply{text="Pantalla alta (detección por formato; editable)";isChecked=true;setTextColor(Color.WHITE);root.addView(this)}
+        text("Tipo de captura")
+        layoutMode=Spinner(this).apply{
+            adapter=ArrayAdapter(this@ReplayActivity,android.R.layout.simple_spinner_dropdown_item,listOf("Automático","Partida normal","Repetición"))
+            root.addView(this)
+        }
         val caption=text("Confianza mínima: 40%")
         threshold=SeekBar(this).apply{max=80;progress=30;root.addView(this);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
             override fun onProgressChanged(s:SeekBar?,p:Int,from:Boolean){caption.text="Confianza mínima: ${p+10}%"}
@@ -46,7 +52,7 @@ class ReplayActivity:Activity(){
         status=text("Sin análisis todavía")
         preview=ImageView(this).apply{adjustViewBounds=true;maxHeight=620;scaleType=ImageView.ScaleType.FIT_CENTER;root.addView(this)}
         diagnostics=text("Recortes de diagnóstico: verde = lectura aceptada; amarillo = no confirmada; cian = región de modelo.")
-        alternateToggle=CheckBox(this).apply{text="Ver mapa de arena ajustada (experimental)";setTextColor(Color.WHITE);root.addView(this);setOnCheckedChangeListener{_,_->showMap()}}
+        alternateToggle=CheckBox(this).apply{text="Ver mapa de variante sin combinar";setTextColor(Color.WHITE);root.addView(this);setOnCheckedChangeListener{_,_->showMap()}}
         text("Mapa de detecciones (18 × 32 casillas) · azul aliado / rojo enemigo")
         arena=Grid(this);root.addView(arena,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,720))
     }
@@ -67,19 +73,21 @@ class ReplayActivity:Activity(){
     }
     private fun analyze(b:Bitmap){
         if(busy)return;busy=true;status.text="Analizando modelos locales…"
-        val cut=(threshold.progress+10)/100f;val isTall=tall.isChecked
+        val cut=(threshold.progress+10)/100f;val isTall=tall.isChecked;val mode=layoutMode.selectedItemPosition
         worker.execute{
             try{
                 val m=model?:OnnxReplay(this).also{model=it}
-                val r=m.analyze(b,cut,isTall)
+                val r=m.analyze(b,cut,isTall,mode)
                 runOnUiThread{if(!isDestroyed){
                     busy=false;last=r;showMap();showRegions(b,r.regions)
-                    diagnostics.text="Lecturas candidatas (no confirmadas automáticamente):\n"+r.diagnostics.joinToString("\n")+"\nArena original: "+r.units.size+" | Arena ajustada: "+r.alternate.size+"\n"+r.alternate.joinToString("\n"){u->"${if(u.enemy) "ENEMIGO" else "ALIADO"} · ${u.name} · ${(u.confidence*100).toInt()}% (${u.col.toInt()},${u.row.toInt()})"}
+                    diagnostics.text="Lecturas candidatas (no confirmadas automáticamente):\n"+r.diagnostics.joinToString("\n")+"\nArena original: "+r.original.size+" | Variante: "+r.alternate.size+" | Combinada: "+r.units.size+"\n"+r.alternate.joinToString("\n"){u->"${if(u.enemy) "ENEMIGO" else "ALIADO"} · ${u.name} · ${(u.confidence*100).toInt()}% (${u.col.toInt()},${u.row.toInt()})"}
                     status.text=buildString{
+                        append("Perfil: ${r.profile}\n")
                         append("Tiempo: ${r.ms} ms · Aliados: ${r.units.count{!it.enemy}} · Enemigos: ${r.units.count{it.enemy}}\n")
                         append("Elixir: ${r.elixir?:"?"} · Reloj: ${r.timer?:"?"}\n")
                         append("Torres (enemigas / propias): ${r.hp.joinToString(" / "){it?:"?"}}\n")
                         append("Mano: ${r.cards.joinToString(" | ")}\n")
+                        if(r.enemyCards.isNotEmpty())append("Elixir rival: ${r.enemyElixir?:"?"}\nMano rival: ${r.enemyCards.joinToString(" | ")}\n")
                         for(u in r.units)append("${if(u.enemy)"ENEMIGO" else "ALIADO"} · ${u.name} · ${(u.confidence*100).toInt()}% · (${u.col.toInt()},${u.row.toInt()})\n")
                         if(r.units.isEmpty())append("Sin unidades por encima del umbral; no significa arena vacía.")
                     }
@@ -112,6 +120,9 @@ class ReplayActivity:Activity(){
             for(x in 0..18)c.drawLine(x*w,0f,x*w,height.toFloat(),p)
             for(y in 0..32)c.drawLine(0f,y*h,width.toFloat(),y*h,p)
             p.color=0xff287aa2.toInt();c.drawRect(0f,15*h,width.toFloat(),17*h,p)
+            p.color=0xffb58b54.toInt();for(x in listOf(2,13))c.drawRect(x*w,15*h,(x+3)*w,17*h,p)
+            for(row in listOf(6,25)){p.color=if(row<16)0xff8c4444.toInt() else 0xff406eae.toInt();for(x in listOf(2,13))c.drawRect(x*w,(row-1)*h,(x+3)*w,(row+2)*h,p)}
+            for(row in listOf(2,28)){p.color=if(row<16)0xff8c4444.toInt() else 0xff406eae.toInt();c.drawRect(7*w,row*h,11*w,(row+3)*h,p)}
             for(m in marks){val x=m.col*w;val y=m.row*h;p.color=if(m.enemy)0xffff5454.toInt() else 0xff65baff.toInt();c.drawCircle(x,y,9f,p);p.textSize=20f;p.color=Color.WHITE;c.drawText(m.name.take(18),x.coerceAtMost((width-110).coerceAtLeast(0).toFloat()),(y-12).coerceAtLeast(20f),p)}
         }
     }

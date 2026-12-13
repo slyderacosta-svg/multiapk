@@ -6,11 +6,12 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.ColorMatrixColorFilter
 import ai.onnxruntime.*
 import java.nio.ByteBuffer
 import kotlin.math.sqrt
 
-data class Readout(val units:List<UnitMark>,val cards:List<String>,val elixir:String?,val timer:String?,val hp:List<String?>,val ms:Long,val alternate:List<UnitMark>,val regions:List<Region>,val diagnostics:List<String>)
+data class Readout(val units:List<UnitMark>,val cards:List<String>,val elixir:String?,val timer:String?,val hp:List<String?>,val ms:Long,val alternate:List<UnitMark>,val regions:List<Region>,val diagnostics:List<String>,val profile:String,val enemyCards:List<String>,val enemyElixir:String?,val original:List<UnitMark>)
 data class Region(val label:String,val box:IntArray,val color:Int)
 class OnnxReplay(private val context:Context):AutoCloseable{
     private val env=OrtEnvironment.getEnvironment()
@@ -78,28 +79,58 @@ class OnnxReplay(private val context:Context):AutoCloseable{
             UnitDecode.ctc(a[0],chars,.0f)?.let{Reading(it.first,it.second,c)}
         }
         diagnostics.add(tag+": "+(if(readings.isEmpty())"sin texto" else readings.joinToString(" | "){"${it.text} ${(it.score*100).toInt()}%"}))
-        val good=readings.filter{it.score>=.8f&&valid(it.text)}
-        val groups=good.groupBy{it.text}
-        val best=groups.values.maxWithOrNull(compareBy<List<Reading>>{it.size}.thenBy{it.maxOf{r->r.score}})
-        val winner=best?.maxByOrNull{it.score}
-        // Do not promote conflicting confident guesses. Require agreement from distinct crops.
-        val accepted=winner!=null&&best!=null&&best.size>=2&&groups.size==1
+        val choice=UnitDecode.selectReading(readings.filter{valid(it.text)}.map{it.text to it.score},name=="tower_hp_digits")
+        val winner=readings.filter{it.text==choice}.maxByOrNull{it.score}
+        val accepted=winner!=null
         regions.add(Region(tag,winner?.candidate?.box?:candidates[0].box,if(accepted)Color.GREEN else Color.YELLOW))
-        return if(accepted)winner?.text else null
+        return winner?.text
     }
     @Suppress("UNCHECKED_CAST")
     private fun units(b:Bitmap,threshold:Float):List<UnitMark>{
         val u=run("units_tiles",rgb(b,0,32,368,489,368,489),489,368,"tile_probs","foot_offsets")
         return UnitDecode.decode((u.first as Array<Array<Array<FloatArray>>>)[0],(u.second as Array<Array<Array<FloatArray>>>)[0],labels,threshold)
     }
-    private fun canonicalArena(b:Bitmap):Bitmap{
-        // Experimental geometry: match visible checkerboard and river to the reference 368x652 layout.
-        // The alternative result is shown separately, not silently merged with the original.
+    private fun pinkBar(b:Bitmap,y0:Int,y1:Int):Boolean{
+        var count=0
+        for(y in y0 until y1)for(x in 24..180){
+            val c=b.getPixel(x,y)
+            if(Color.red(c)>135&&Color.blue(c)>125&&Color.green(c)<145&&Color.red(c)-Color.green(c)>50)count++
+        }
+        return count>45
+    }
+    private fun replayLayout(b:Bitmap):Boolean{
+        // Replay HUD has an elixir bar along the top as well as the bottom.
+        // Require the top red header as independent evidence; manual override is available.
+        var red=0
+        for(y in 4..19)for(x in 30..335 step 3){
+            val c=b.getPixel(x,y)
+            if(Color.red(c)>Color.green(c)+35&&Color.red(c)>Color.blue(c)+25)red++
+        }
+        return red>300&&pinkBar(b,19,49)
+    }
+    private fun canonicalArena(b:Bitmap,replay:Boolean,contrast:Boolean):Bitmap{
         val out=Bitmap.createBitmap(368,652,Bitmap.Config.ARGB_8888)
         val c=Canvas(out);c.drawColor(Color.BLACK)
         val paint=Paint(Paint.FILTER_BITMAP_FLAG)
-        c.drawBitmap(b,Rect(0,32,368,500),RectF(20f,32f,348f,530f),paint)
+        if(contrast)paint.colorFilter=ColorMatrixColorFilter(floatArrayOf(
+            1.08f,0f,0f,0f,-8f,0f,1.08f,0f,0f,-8f,0f,0f,1.08f,0f,-8f,0f,0f,0f,1f,0f))
+        // Replay samples place the river about 76 normalized pixels lower.
+        // Align the same battlefield before both inferences; no map-space shift between passes.
+        val shift=if(replay)76 else 0
+        c.drawBitmap(b,Rect(0,32+shift,368,521+shift),Rect(0,32,368,521),paint)
         return out
+    }
+    private fun tightDigits(x:Int,y:Int,w:Int,h:Int,ow:Int,oh:Int):List<Candidate>{
+        fun box(l:Int,t:Int,r:Int,bt:Int):IntArray{
+            val xx=l.coerceIn(0,367);val yy=t.coerceIn(0,651)
+            return intArrayOf(xx,yy,r.coerceIn(xx+1,368)-xx,bt.coerceIn(yy+1,652)-yy)
+        }
+        return listOf(Candidate(box(x,y,x+w,y+h),ow-4,oh-6),
+            Candidate(box(x-3,y-2,x+w+3,y+h+2),ow-2,oh-3),
+            Candidate(box(x-5,y-4,x+w+5,y+h+4),ow-4,oh-2))
+    }
+    private fun replayElixir(b:Bitmap,y:Int,tag:String,regions:MutableList<Region>,diagnostics:MutableList<String>):String?{
+        return readVariants(b,"elixir_digits",tightDigits(7,y,22,21,32,32),32,32,"0123456789",{(it.toIntOrNull()?:-1) in 0..10},tag,regions,diagnostics)
     }
     @Suppress("UNCHECKED_CAST")
     private fun card(b:Bitmap,box:IntArray):String{
@@ -111,34 +142,39 @@ class OnnxReplay(private val context:Context):AutoCloseable{
         return if(best.second.isFinite()&&best.second>=.75) "${best.first} (${(best.second*100).toInt()}% similitud)" else "?"
     }
     @Suppress("UNCHECKED_CAST")
-    fun analyze(original:Bitmap,threshold:Float,tall:Boolean):Readout{
+    fun analyze(original:Bitmap,threshold:Float,tall:Boolean,mode:Int=0):Readout{
         val start=android.os.SystemClock.elapsedRealtime()
         val b=Bitmap.createScaledBitmap(original,368,652,true)
         try{
             val regions=mutableListOf<Region>()
             val diagnostics=mutableListOf<String>()
-            val detected=units(b,threshold)
-            val alternate=if(tall){val adjusted=canonicalArena(b);try{units(adjusted,threshold)}finally{adjusted.recycle()}}else emptyList()
-            regions.add(Region("Arena",intArrayOf(0,32,368,489),Color.CYAN))
+            val replay=when(mode){1->false;2->true;else->replayLayout(b)}
+            val normal=canonicalArena(b,replay,false)
+            val adjusted=canonicalArena(b,replay,true)
+            val raw=try{units(normal,threshold)}finally{normal.recycle()}
+            val alternate=try{units(adjusted,threshold)}finally{adjusted.recycle()}
+            val detected=UnitDecode.combine(raw,alternate,threshold)
+            regions.add(Region("Arena",intArrayOf(0,if(replay)108 else 32,368,489),Color.CYAN))
             val hand=(0..3).map{i->
-                val box=if(tall)intArrayOf(84+i*69,565,62,63)else intArrayOf(87+i*66,546,61,76)
+                val box=if(replay)intArrayOf(49+i*49,585,45,48)else if(tall)intArrayOf(84+i*69,565,62,63)else intArrayOf(87+i*66,546,61,76)
                 regions.add(Region("C${i+1}",box,Color.CYAN));card(b,box)
             }
+            val enemyCards=if(replay)(0..3).map{i->
+                val box=intArrayOf(49+i*49,43,45,48)
+                regions.add(Region("E${i+1}",box,Color.MAGENTA));card(b,box)
+            }else emptyList()
             val elixirBox=if(tall)intArrayOf(99,624,32,28)else intArrayOf(100,618,32,28)
-            val e=digits(b,"elixir_digits",elixirBox,32,32,"0123456789")?.takeIf{(it.toIntOrNull() ?: -1) in 0..10}
-            regions.add(Region("Elixir",elixirBox,if(e==null)Color.YELLOW else Color.GREEN))
-            val timer=if(tall)listOf(Candidate(intArrayOf(304,24,64,37)),Candidate(intArrayOf(310,35,55,22),60,26),Candidate(intArrayOf(313,37,50,19),60,23),Candidate(intArrayOf(304,28,64,32)))else listOf(Candidate(intArrayOf(304,31,64,37)),Candidate(intArrayOf(309,40,59,25),64,29),Candidate(intArrayOf(311,43,55,20),60,23))
+            val e=if(replay)replayElixir(b,628,"Elixir propio",regions,diagnostics)else digits(b,"elixir_digits",elixirBox,32,32,"0123456789")?.takeIf{(it.toIntOrNull() ?: -1) in 0..10}
+            if(!replay)regions.add(Region("Elixir",elixirBox,if(e==null)Color.YELLOW else Color.GREEN))
+            val enemyElixir=if(replay)replayElixir(b,25,"Elixir rival",regions,diagnostics)else null
+            val timer=if(replay)tightDigits(307,101,58,22,64,40)else if(tall)listOf(Candidate(intArrayOf(304,24,64,37)),Candidate(intArrayOf(310,35,55,22),60,26),Candidate(intArrayOf(313,37,50,19),60,23),Candidate(intArrayOf(304,28,64,32)))else listOf(Candidate(intArrayOf(304,31,64,37)),Candidate(intArrayOf(309,40,59,25),64,29),Candidate(intArrayOf(311,43,55,20),60,23))
             val t=readVariants(b,"timer_digits",timer,64,40,"0123456789:+",{Regex("\\+?\\d:[0-5]\\d").matches(it)},"Reloj",regions,diagnostics)
-            val coords=if(tall)listOf(60 to 110,277 to 110,60 to 398,277 to 398)else listOf(65 to 110,245 to 110,65 to 406,245 to 406)
+            val coords=if(replay)listOf(60 to 184,277 to 184,60 to 474,277 to 474)else if(tall)listOf(60 to 110,277 to 110,60 to 398,277 to 398)else listOf(65 to 110,245 to 110,65 to 406,245 to 406)
             val hp=coords.mapIndexed{i,(x,y)->
-                val candidates=listOf(
-                    Candidate(intArrayOf(x-8,y-7,56,29)),
-                    Candidate(intArrayOf(x-3,y-4,44,17),62,24),
-                    Candidate(intArrayOf(x-5,y-5,49,20),68,27),
-                    Candidate(intArrayOf(x-10,y-10,62,32)))
+                val candidates=listOf(Candidate(intArrayOf(x-8,y-7,56,29)),Candidate(intArrayOf(x-3,y-4,44,17),62,24),Candidate(intArrayOf(x-5,y-5,49,20),68,27),Candidate(intArrayOf(x-10,y-10,62,32)))
                 readVariants(b,"tower_hp_digits",candidates,80,32,"0123456789",{it.length in 1..4&&(it.toIntOrNull()?:-1) in 0..9999},"T${i+1}",regions,diagnostics)
             }
-            return Readout(detected,hand,e,t,hp,android.os.SystemClock.elapsedRealtime()-start,alternate,regions,diagnostics)
+            return Readout(detected,hand,e,t,hp,android.os.SystemClock.elapsedRealtime()-start,alternate,regions,diagnostics,if(replay)"Repetición" else "Partida normal",enemyCards,enemyElixir,raw)
         }finally{if(b!==original)b.recycle()}
     }
     override fun close(){sessions.values.forEach{it.close()};sessions.clear()}

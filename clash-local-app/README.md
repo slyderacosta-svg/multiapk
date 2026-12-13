@@ -7,3 +7,6 @@ Prueba: importar captura original, comparar el mapa y las lecturas contra el jue
 
 ## 0.3.1
 Calibración de captura 1080×2400 con coordenadas normalizadas y selección inicial de perfil por relación de aspecto. Conserva mano y elixir de v0.3. OCR explora varios recortes y exige coincidencia de al menos dos lecturas válidas con confianza ≥80% sin conflicto; las lecturas candidatas quedan visibles para diagnóstico. Comparación de arena original y alternativa ajustada, sin fusión automática. Vista de recortes y márgenes de sistema. No se validó aún con inferencia física ni se garantiza exactitud de OCR. No se subieron capturas del usuario.
+
+## 0.3.2
+Perfil de repetición experimental por barra superior y cabecera roja; selector manual disponible. Recortes independientes de manos, elixir, HP y reloj; cartas grises u ocultas pueden quedar desconocidas. Desplazamiento vertical aproximado de 76 px normalizados basado en dos muestras. Dos inferencias sobre geometría común (segunda con contraste suave); fusión conservadora y deduplicación por clase y bando, filtro de bordes, mapa con torres de referencia y puentes. Selección OCR por consenso o puntuación y detección de prefijo truncado; no equivale a certeza. No se guardan capturas ni se controla el juego. No se verificó precisión física. La estimación geométrica puede fallar en otros formatos.

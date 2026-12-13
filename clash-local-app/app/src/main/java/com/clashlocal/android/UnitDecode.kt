@@ -20,6 +20,37 @@ object UnitDecode {
         }
         return kept
     }
+    // A repeated large troop must not count twice when neighboring cells point to it.
+    private val large=setOf("rune_giant","giant","electro_giant","royal_giant","golem","mega_knight","pekka","giant_skeleton","balloon","goblin_giant","cannon_cart","bowler","baby_dragon","inferno_dragon","electro_dragon")
+    private fun distance(a:UnitMark,b:UnitMark)=hypot((a.row-b.row).toDouble(),(a.col-b.col).toDouble())
+    private fun radius(a:UnitMark)=if(a.name in large)1.35 else .65
+    private fun inside(m:UnitMark)=m.row in .35f..31.65f&&m.col in .35f..17.65f
+    fun combine(original:List<UnitMark>,alternate:List<UnitMark>,threshold:Float):List<UnitMark>{
+        val a=original.filter(::inside);val b=alternate.filter(::inside)
+        val candidates=(a+b).filter{m->
+            val support=(if(m in a)b else a).any{it.enemy==m.enemy&&it.name==m.name&&distance(it,m)<=1.0}
+            support||m.confidence>=maxOf(threshold,.65f)
+        }.sortedByDescending{it.confidence}
+        val kept=mutableListOf<UnitMark>()
+        for(m in candidates){
+            if(kept.any{it.enemy==m.enemy&&it.name==m.name&&distance(it,m)<=radius(m)})continue
+            kept.add(m)
+        }
+        return kept
+    }
+    fun selectReading(readings:List<Pair<String,Float>>,tower:Boolean):String?{
+        val valid=readings.filter{it.second.isFinite()&&it.second>=.65f}
+        val grouped=valid.groupBy{it.first}
+        if(grouped.isEmpty())return null
+        // A shorter prefix may be a clipped tower digit. Do not prefer it over a strong complete reading.
+        val candidates=grouped.filter{(s,v)->!tower||!grouped.any{(other,w)->other.length>s.length&&other.startsWith(s)&&w.maxOf{it.second}>=.80f}}
+        val sorted=candidates.entries.sortedWith(compareByDescending<Map.Entry<String,List<Pair<String,Float>>>>{it.value.count{v->v.second>=.8f}}.thenByDescending{it.value.maxOf{v->v.second}})
+        val best=sorted.firstOrNull()?:return null
+        val score=best.value.maxOf{it.second}
+        val rival=sorted.drop(1).maxOfOrNull{it.value.maxOf{v->v.second}}?:0f
+        val agrees=best.value.size>=2&&score>=.80f
+        return if((agrees&&rival<score-.04f)||(score>=.90f&&rival<score-.08f)||(tower&&score>=.80f&&rival<.65f))best.key else null
+    }
     fun ctc(rows:Array<FloatArray>,chars:String,minimum:Float=.8f):Pair<String,Float>?{
         var prev=0;var best=0f;var confidence=1f;val result=StringBuilder()
         for(row in rows){
