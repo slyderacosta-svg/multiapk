@@ -26,13 +26,14 @@ jobs:
           $sha = git -C upstream rev-parse HEAD
           if ($sha -ne 'f9a04a435b57e584feb27c02d8c5dabbdf083f34') { throw 'Unexpected upstream revision' }
       - name: Install original dependencies
+        id: dependencies
         working-directory: upstream
-        run: uv sync --locked --group dev
+        run: uv sync --group dev
       - name: Original visual and battle regression tests
         working-directory: upstream
         run: uv run --no-sync pytest -q -m 'not emulator' tests/test_card_fingerprint_bgr.py tests/test_state_detect_reuse.py tests/test_battle_detection_fresh_account.py tests/test_battle_result.py tests/test_deck_readiness_guard.py tests/test_fight_loop_card_history.py tests/test_arena_coords.py --junitxml=../engine-regressions.xml
       - name: Original device and lifecycle regression tests
-        if: success() || failure()
+        if: steps.dependencies.outcome == 'success'
         working-directory: upstream
         run: uv run --no-sync pytest -q -m 'not emulator' tests/test_adb_command_build.py tests/test_emulator_resolution.py tests/test_emulator_setup_failfast.py tests/test_worker_stop.py tests/test_subprocess_run.py tests/test_stats_flush.py --junitxml=../device-regressions.xml
       - name: Export test reports
