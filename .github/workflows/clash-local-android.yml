@@ -11,31 +11,25 @@ permissions:
 jobs:
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - uses: android-actions/setup-android@v3
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Fetch pinned MIT model and card assets
-        shell: bash
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Download and validate ONNX models
         run: |
-          set -euo pipefail
-          mkdir -p clash-local-app/app/src/main/assets
-          git init /tmp/clash-commander
-          git -C /tmp/clash-commander remote add origin https://github.com/youssofal/Clash-Commander.git
-          git -C /tmp/clash-commander fetch --depth=1 origin d627a26f5b6ac2d0c85f7b4a3cd25da9cceb0cc2
-          git -C /tmp/clash-commander checkout --detach FETCH_HEAD
-          test "$(git -C /tmp/clash-commander rev-parse HEAD)" = d627a26f5b6ac2d0c85f7b4a3cd25da9cceb0cc2
-          for file in card_classifier.ptl card_classes.json card-data.json; do
-            cp "/tmp/clash-commander/app/src/main/assets/$file" clash-local-app/app/src/main/assets/
-          done
-          cp /tmp/clash-commander/LICENSE clash-local-app/app/src/main/assets/UPSTREAM-LICENSE.txt
-          test "$(wc -c < clash-local-app/app/src/main/assets/card_classifier.ptl)" -gt 1000000
+          python -m pip install numpy onnxruntime
+          python clash-local-app/prepare_onnx.py
+          curl -fL --retry 3 https://raw.githubusercontent.com/Pbatch/ClashRoyaleBuildABot/e608fa5a4940b5d3096992fe44057e69584dc858/LICENSE.md -o clash-local-app/app/src/main/assets/BUILDABOT-LICENSE.txt
       - name: Install Android SDK
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
       - name: Test and build APK
@@ -44,13 +38,15 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Clash-Local-debug
+          name: Clash-Local-v0.3-debug
           path: clash-local-app/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
-      - name: Upload unit test results
+      - name: Upload diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Clash-Local-tests
-          path: clash-local-app/app/build/test-results/testDebugUnitTest/
+          name: Clash-Local-diagnostics
+          path: |
+            clash-local-app/app/build/test-results/testDebugUnitTest/
+            clash-local-app/app/src/main/assets/model_report.json
           if-no-files-found: ignore

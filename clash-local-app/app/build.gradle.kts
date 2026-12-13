@@ -6,13 +6,14 @@ android {
         applicationId = "com.clashlocal.android"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
+        ndk { abiFilters += listOf("arm64-v8a","x86_64") }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
-    implementation("org.pytorch:pytorch_android_lite:2.1.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     testImplementation("junit:junit:4.13.2")
 }

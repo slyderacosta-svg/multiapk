@@ -1,0 +1,91 @@
+package com.clashlocal.android
+import android.app.Activity
+import android.os.Bundle
+import android.content.Intent
+import android.graphics.*
+import android.widget.*
+import android.view.View
+import android.view.ViewGroup
+import java.util.concurrent.Executors
+
+class ReplayActivity:Activity(){
+    private val worker=Executors.newSingleThreadExecutor()
+    private var model:OnnxReplay?=null
+    private var current:Bitmap?=null
+    private var busy=false
+    private lateinit var status:TextView
+    private lateinit var preview:ImageView
+    private lateinit var arena:Grid
+    private lateinit var threshold:SeekBar
+    private lateinit var tall:CheckBox
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,30,24,30);setBackgroundColor(0xff111a2b.toInt())}
+        val sc=ScrollView(this);sc.addView(root);setContentView(sc)
+        fun text(s:String,size:Float=16f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE);setPadding(0,10,0,10);root.addView(this)}
+        fun button(s:String,act:()->Unit){root.addView(Button(this).apply{text=s;setOnClickListener{act()}})}
+        text("CLASH LOCAL 0.3",28f);text("Laboratorio visual · 100 % local")
+        text("Importa una captura original de una partida o repetición. Esta versión no controla el juego.")
+        tall=CheckBox(this).apply{text="Pantalla alta (Motorola)";isChecked=true;setTextColor(Color.WHITE);root.addView(this)}
+        val caption=text("Confianza mínima: 40%")
+        threshold=SeekBar(this).apply{max=80;progress=30;root.addView(this);setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+            override fun onProgressChanged(s:SeekBar?,p:Int,from:Boolean){caption.text="Confianza mínima: ${p+10}%"}
+            override fun onStartTrackingTouch(s:SeekBar?){}
+            override fun onStopTrackingTouch(s:SeekBar?){}
+        })}
+        button("Seleccionar captura"){if(!busy)startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),101)}
+        button("Analizar / volver a analizar"){current?.let{analyze(it)}?:run{status.text="Selecciona una imagen primero"}}
+        status=text("Sin análisis todavía")
+        preview=ImageView(this).apply{adjustViewBounds=true;maxHeight=620;scaleType=ImageView.ScaleType.FIT_CENTER;root.addView(this)}
+        text("Mapa de detecciones (18 × 32 casillas) · azul aliado / rojo enemigo")
+        arena=Grid(this);root.addView(arena,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,720))
+    }
+    @Deprecated("Activity result")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode!=101||resultCode!=RESULT_OK||busy)return
+        val uri=data?.data?:return
+        try{
+            val b=ImageDecoder.decodeBitmap(ImageDecoder.createSource(contentResolver,uri)){decoder,info,_->
+                decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+                val max=maxOf(info.size.width,info.size.height)
+                if(max>2400){val f=2400.0/max;decoder.setTargetSize((info.size.width*f).toInt().coerceAtLeast(1),(info.size.height*f).toInt().coerceAtLeast(1))}
+            }
+            if(b.height<=b.width){b.recycle();status.text="Selecciona una captura vertical";return}
+            current?.recycle();current=b;preview.setImageBitmap(b);arena.marks=emptyList();arena.invalidate();analyze(b)
+        }catch(e:Exception){status.text="No se pudo abrir la imagen: ${e.message}"}
+    }
+    private fun analyze(b:Bitmap){
+        if(busy)return;busy=true;status.text="Analizando modelos locales…"
+        val cut=(threshold.progress+10)/100f;val isTall=tall.isChecked
+        worker.execute{
+            try{
+                val m=model?:OnnxReplay(this).also{model=it}
+                val r=m.analyze(b,cut,isTall)
+                runOnUiThread{if(!isDestroyed){
+                    busy=false;arena.marks=r.units;arena.invalidate()
+                    status.text=buildString{
+                        append("Tiempo: ${r.ms} ms · Aliados: ${r.units.count{!it.enemy}} · Enemigos: ${r.units.count{it.enemy}}\n")
+                        append("Elixir: ${r.elixir?:"?"} · Reloj: ${r.timer?:"?"}\n")
+                        append("Torres (enemigas / propias): ${r.hp.joinToString(" / "){it?:"?"}}\n")
+                        append("Mano: ${r.cards.joinToString(" | ")}\n")
+                        for(u in r.units)append("${if(u.enemy)"ENEMIGO" else "ALIADO"} · ${u.name} · ${(u.confidence*100).toInt()}% · (${u.col.toInt()},${u.row.toInt()})\n")
+                        if(r.units.isEmpty())append("Sin unidades por encima del umbral; no significa arena vacía.")
+                    }
+                }}
+            }catch(t:Throwable){runOnUiThread{if(!isDestroyed){busy=false;status.text="Error de modelo: ${t.message}";arena.marks=emptyList();arena.invalidate()}}}
+        }
+    }
+    override fun onDestroy(){worker.execute{model?.close();current?.recycle()};worker.shutdown();super.onDestroy()}
+    private class Grid(c:android.content.Context):View(c){
+        var marks:List<UnitMark> = emptyList();private val p=Paint(3)
+        override fun onDraw(c:Canvas){
+            super.onDraw(c);val w=width/18f;val h=height/32f
+            c.drawColor(0xff203c31.toInt());p.color=0xff496851.toInt();p.strokeWidth=1f
+            for(x in 0..18)c.drawLine(x*w,0f,x*w,height.toFloat(),p)
+            for(y in 0..32)c.drawLine(0f,y*h,width.toFloat(),y*h,p)
+            p.color=0xff287aa2.toInt();c.drawRect(0f,15*h,width.toFloat(),17*h,p)
+            for(m in marks){val x=m.col*w;val y=m.row*h;p.color=if(m.enemy)0xffff5454.toInt() else 0xff65baff.toInt();c.drawCircle(x,y,9f,p);p.textSize=20f;p.color=Color.WHITE;c.drawText(m.name.take(18),x.coerceAtMost((width-110).coerceAtLeast(0).toFloat()),(y-12).coerceAtLeast(20f),p)}
+        }
+    }
+}
