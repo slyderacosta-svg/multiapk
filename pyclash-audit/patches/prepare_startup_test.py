@@ -52,7 +52,7 @@ s = s[:start] + '''    def _on_adb_set_size(self) -> None:
 ''' + s[end:]
 p.write_text(s, encoding="utf-8")
 p = Path("pyclashbot/interface/ui.py")
-replace_once(p, '        self._create_misc_tab()', '        self._create_misc_tab()\\n        from pyclashbot.replay_lab import ReplayLab\\n        replay_tab = ttk.Frame(self.notebook)\\n        self.notebook.add(replay_tab, text="Replay")\\n        ttk.Button(replay_tab, text="Abrir laboratorio de repeticiones", command=lambda: ReplayLab(self)).pack(padx=12, pady=12)\\n        ttk.Label(replay_tab, text="Analiza videos guardados. Sin control del juego.").pack(padx=12, pady=8)')
+replace_once(p, '        self._create_misc_tab()', '        self._create_misc_tab()\n        from pyclashbot.replay_lab import ReplayLab\n        replay_tab = ttk.Frame(self.notebook)\n        self.notebook.add(replay_tab, text="Replay")\n        ttk.Button(replay_tab, text="Abrir laboratorio de repeticiones", command=lambda: ReplayLab(self)).pack(padx=12, pady=12)\n        ttk.Label(replay_tab, text="Analiza videos guardados. Sin control del juego.").pack(padx=12, pady=8)')
 replace_once(p, '_NOTEBOOK_TAB_COUNT = 4', '_NOTEBOOK_TAB_COUNT = 5')
 p = Path("scripts/setup_msi.py")
 replace_once(p, 'PROJECT_NAME = "py-clash-bot"', 'PROJECT_NAME = "py-clash-startup-test"')
