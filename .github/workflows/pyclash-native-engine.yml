@@ -1,0 +1,61 @@
+name: Native original engine MSI
+on:
+  push:
+    branches: [pyclash-engine-evaluation]
+    paths:
+      - '.github/workflows/pyclash-native-engine.yml'
+      - 'pyclash-audit/native-engine/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Exact upstream source
+        run: |
+          git clone https://github.com/pyclashbot/py-clash-bot.git upstream
+          git -C upstream checkout --detach f9a04a435b57e584feb27c02d8c5dabbdf083f34
+          if ((git -C upstream rev-parse HEAD) -ne 'f9a04a435b57e584feb27c02d8c5dabbdf083f34') { throw 'Wrong source' }
+      - name: Prepare native single-match engine
+        working-directory: upstream
+        run: |
+          Copy-Item ../pyclash-audit/patches/native_capture_test.py pyclashbot/native_capture_test.py
+          Copy-Item ../pyclash-audit/native-engine/native_friendly.py pyclashbot/native_friendly.py
+          Copy-Item ../pyclash-audit/native-engine/MODIFICATIONS.md MODIFICATIONS.md
+          uv run --no-project --python 3.12 python ../pyclash-audit/native-engine/prepare.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --no-project --python 3.12 python -m compileall -q pyclashbot scripts/setup_msi.py
+      - name: Install dependencies and update stale lock
+        working-directory: upstream
+        run: uv sync --group build --group dev
+      - name: Test native capture
+        working-directory: upstream
+        run: uv run --no-sync python -m pyclashbot.native_capture_test
+      - name: Test adapter and action boundaries
+        working-directory: upstream
+        run: uv run --no-sync python -m pyclashbot.native_friendly
+      - name: Upstream card and state regression
+        working-directory: upstream
+        run: uv run --no-sync pytest -q -m 'not emulator' tests/test_card_fingerprint_bgr.py tests/test_state_detect_reuse.py tests/test_battle_detection_fresh_account.py
+      - name: Build MSI
+        working-directory: upstream
+        run: uv run --no-sync python scripts/setup_msi.py bdist_msi --target-version 3.5.0
+      - name: Package corresponding source
+        working-directory: upstream
+        run: |
+          git add pyclashbot scripts/setup_msi.py MODIFICATIONS.md uv.lock
+          git -c user.name=CI -c user.email=ci@example.invalid commit -m "Native single friendly match test"
+          git archive --format=zip --output=../pyclash-native-engine-source.zip HEAD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pyclash-native-engine-3.5-windows
+          path: |
+            upstream/dist/*.msi
+            upstream/LICENSE
+            upstream/MODIFICATIONS.md
+            pyclash-native-engine-source.zip
+          if-no-files-found: error
