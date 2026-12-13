@@ -4,6 +4,8 @@ The upstream fight strategy and card fingerprints are reused. No lobby
 navigation, matchmaking, app restart, account jobs, or screen settings.
 """
 import os
+import logging
+from functools import lru_cache
 import subprocess
 import time
 import cv2
@@ -18,6 +20,8 @@ HAND_X = ([0,65,115,169,182,236,249,303,316,370,418], [0,35,84,140,152,209,220,2
 HAND_Y = ([510,529,595,613,632], [678,696,769,787,799])
 BAR_X = ([0,114,149,364,418], [0,83,112,329,359])
 HAND_CENTERS = (112,180,248,317)
+READ_CACHE_SECONDS = .35
+LOG = logging.getLogger(__name__)
 ELIXIR_CENTERS = (113,138,163,187,211,235,259,284,308,333)
 
 
@@ -86,9 +90,21 @@ _BAR=_Y>=600
 _MX[_BAR]=np.interp(_X[_BAR],*BAR_X)
 
 
+@lru_cache(maxsize=4)
+def remap_tables(h,w):
+    return (_MX*w/360).astype(np.float32),(_MY*h/800).astype(np.float32)
+
+
 def canonical(frame):
     h,w=frame.shape[:2]
-    return cv2.remap(frame,(_MX*w/360).astype(np.float32),(_MY*h/800).astype(np.float32),cv2.INTER_LINEAR)
+    mx,my=remap_tables(h,w)
+    return cv2.remap(frame,mx,my,cv2.INTER_LINEAR)
+
+
+def hand_signature(image,index):
+    x=HAND_CENTERS[index]
+    roi=image[700:746,x-19:x+19]
+    return cv2.resize(roi,(16,16),interpolation=cv2.INTER_AREA).astype(np.int16)
 
 
 class NativeFriendlyController:
@@ -102,17 +118,63 @@ class NativeFriendlyController:
         self.last=None
         self.raw=None
         self.selected=False
+        self.selected_index=None
+        self.before_card=None
+        self.pending_check=None
+        self.captured_at=-1e9
+        self.canonical_frame=None
+        self.capture_count=0
+        self.cache_hits=0
+        self.capture_seconds=0.
+        self.tap_count=0
+        self.tap_seconds=0.
+        self.card_changes=0
+        self.card_unconfirmed=0
 
     def ensure_running(self):
         if self.shutdown.is_set() or time.monotonic()-self.started>420:
             raise SessionStopped("Session stopped or time limit reached.")
 
-    def refresh(self):
+    def refresh(self, *, reuse=False):
         self.ensure_running()
+        now=time.monotonic()
+        if reuse and self.last is not None and now-self.captured_at <= READ_CACHE_SECONDS:
+            self.cache_hits+=1
+            return self.last
+        start=time.monotonic()
         self.raw=self.capture.screenshot()
+        captured=time.monotonic()
         self.last=standardized(self.raw)
+        self.canonical_frame=None
+        self.captured_at=captured
+        self.capture_count+=1
+        duration=captured-start
+        self.capture_seconds+=duration
         self.ensure_running()
+        LOG.info("V36 capture=%d transport_decode_ms=%.1f normalize_ms=%.1f",
+                 self.capture_count,duration*1000,(time.monotonic()-captured)*1000)
+        if self.pending_check is not None and battle_visible(self.last):
+            index,before,placed_at=self.pending_check
+            age=time.monotonic()-placed_at
+            diff=float(np.abs(hand_signature(self.last,index)-before).mean())
+            if diff>=18.:
+                self.card_changes+=1
+                self.pending_check=None
+                LOG.info("V36 visual hand change slot=%d mean_difference=%.1f elapsed_ms=%.1f (not deployment proof)",index,diff,age*1000)
+            elif age>=2.:
+                self.card_unconfirmed+=1
+                self.pending_check=None
+                LOG.info("V36 hand change unconfirmed slot=%d mean_difference=%.1f",index,diff)
         return self.last
+
+    def report(self):
+        if self.pending_check is not None:
+            self.card_unconfirmed+=1
+            self.pending_check=None
+        return ("V36 metrics captures=%d cache_hits=%d mean_capture_ms=%.1f taps=%d mean_tap_ms=%.1f "
+                "visual_hand_changes=%d unconfirmed=%d" %
+                (self.capture_count,self.cache_hits,1000*self.capture_seconds/max(1,self.capture_count),
+                 self.tap_count,1000*self.tap_seconds/max(1,self.tap_count),self.card_changes,self.card_unconfirmed))
 
     def wait_for_battle(self,logger):
         for _ in range(30):
@@ -128,9 +190,11 @@ class NativeFriendlyController:
         raise SessionStopped("Battle HUD not recognized; no input sent.")
 
     def screenshot(self):
-        if not battle_visible(self.refresh()):
+        if not battle_visible(self.refresh(reuse=True)):
             raise SessionStopped("Battle HUD lost. Session ended; no further input.")
-        return canonical(self.raw)
+        if self.canonical_frame is None:
+            self.canonical_frame=canonical(self.raw)
+        return self.canonical_frame
 
     def click(self,x,y):
         # Only upstream hand selections followed by one arena placement.
@@ -142,7 +206,13 @@ class NativeFriendlyController:
             screen=self.refresh()
             if not battle_visible(screen) or index not in available(screen):
                 raise SessionStopped("Card no longer confirmed available.")
+            if self.pending_check is not None:
+                self.card_unconfirmed+=1
+                LOG.info("V36 previous hand change unconfirmed before next selection")
+                self.pending_check=None
             sx,sy=HAND_CENTERS[index],730
+            self.selected_index=index
+            self.before_card=hand_signature(screen,index)
             self.selected=True
         elif self.selected and 55<=x<=365 and 90<=y<=490:
             screen=self.refresh()
@@ -154,9 +224,23 @@ class NativeFriendlyController:
             raise SessionStopped("Unexpected action blocked.")
         h,w=self.raw.shape[:2]
         self.ensure_running()
-        subprocess.run(["adb","-s",self.serial,"shell","input","tap",str(round(sx*w/360)),str(round(sy*h/800))],
-                       capture_output=True,check=True,timeout=5,
-                       creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
+        start=time.monotonic()
+        try:
+            subprocess.run(["adb","-s",self.serial,"shell","input","tap",str(round(sx*w/360)),str(round(sy*h/800))],
+                           capture_output=True,check=True,timeout=5,
+                           creationflags=subprocess.CREATE_NO_WINDOW if os.name=="nt" else 0)
+        finally:
+            # Never reuse a pre-input frame.
+            self.captured_at=-1e9
+            self.canonical_frame=None
+        elapsed=time.monotonic()-start
+        self.tap_count+=1
+        self.tap_seconds+=elapsed
+        LOG.info("V36 tap=%d phase=%s command_ms=%.1f",self.tap_count,
+                 "selection" if self.selected else "placement",elapsed*1000)
+        if not self.selected and self.before_card is not None:
+            self.pending_check=(self.selected_index,self.before_card,time.monotonic())
+            self.before_card=None
 
 
 def self_test():
@@ -178,6 +262,13 @@ def self_test():
     stop=Event()
     c=NativeFriendlyController("test123",stop)
     c.capture.screenshot=lambda:f.copy()
+    c.screenshot()
+    first=c.capture_count
+    c.screenshot()
+    assert c.capture_count==first and c.cache_hits==1
+    c.captured_at=-1e9
+    c.screenshot()
+    assert c.capture_count==first+1
     with patch("subprocess.run") as run:
         try:
             c.click(35,405)
@@ -185,8 +276,23 @@ def self_test():
         except SessionStopped:
             pass
         run.assert_not_called()
+        before=c.capture_count
         c.click(*HAND_CARDS_COORDS[0])
+        assert c.captured_at < 0 and c.capture_count==before+1
         c.click(142,330)
+        assert c.capture_count==before+2 and c.captured_at < 0
+        assert run.call_count==2 and c.tap_count==2
+        changed=f.copy()
+        changed[700:746,93:131]=255
+        c.capture.screenshot=lambda:changed.copy()
+        c.screenshot()
+        assert c.card_changes==1 and c.pending_check is None
+        c.capture.screenshot=lambda:np.zeros_like(f)
+        try:
+            c.click(*HAND_CARDS_COORDS[0])
+            raise AssertionError("Input accepted without HUD")
+        except SessionStopped:
+            pass
         assert run.call_count==2
         stop.set()
         try:
@@ -195,7 +301,8 @@ def self_test():
         except SessionStopped:
             pass
         assert run.call_count==2
-    print("PASS: native layout, HUD gate, hand, elixir, mapping, blocked blind input and stop")
+    assert "visual_hand_changes=1" in c.report()
+    print("PASS: native layout, HUD gate, hand, elixir, cache expiry/invalidation, fresh input checks, telemetry, blocked blind input and stop")
 
 
 if __name__=="__main__":

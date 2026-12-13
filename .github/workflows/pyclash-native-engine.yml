@@ -43,7 +43,7 @@ jobs:
         run: uv run --no-sync pytest -q -m 'not emulator' tests/test_card_fingerprint_bgr.py tests/test_state_detect_reuse.py tests/test_battle_detection_fresh_account.py
       - name: Build MSI
         working-directory: upstream
-        run: uv run --no-sync python scripts/setup_msi.py bdist_msi --target-version 3.5.0
+        run: uv run --no-sync python scripts/setup_msi.py bdist_msi --target-version 3.6.0
       - name: Package corresponding source
         working-directory: upstream
         run: |
@@ -52,7 +52,7 @@ jobs:
           git archive --format=zip --output=../pyclash-native-engine-source.zip HEAD
       - uses: actions/upload-artifact@v4
         with:
-          name: pyclash-native-engine-3.5-windows
+          name: pyclash-native-engine-3.6-windows
           path: |
             upstream/dist/*.msi
             upstream/LICENSE

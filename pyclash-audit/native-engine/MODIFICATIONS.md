@@ -1,4 +1,7 @@
-# Modified py-clash-bot — native single friendly test 3.5.0
+# Modified py-clash-bot — native single friendly test 3.6.0
 Based on upstream f9a04a435b57e584feb27c02d8c5dabbdf083f34. Original authors Matthew Miglio and Martin Miglio. Original license retained. Non-commercial test distribution.
 
 Retains upstream fight loop, card fingerprints, placement groups and phase strategy; one manually entered match on a consenting basis, only where automation is permitted. No automatic matchmaking, navigation, account jobs, emotes, abilities, app launch/restart or physical resolution changes. The only input path is the guarded single-match controller. Native portrait geometry is an experimental 9:20 calibration, not a guarantee. Stops on unsupported layout, missing HUD, unexpected actions, unavailable card or stop command. UI asks for confirmation; it cannot independently verify the match is friendly. No anti-cheat evasion. Original unknown cards are skipped. No model retraining. Offline synthetic tests and upstream fixture regression do not establish actual gameplay accuracy; physical test remains necessary. No private images included. The Replay tab is not part of this build.
+
+## 3.6.0
+Read-only frame reuse for at most 350 ms after capture, cached remap tables, invalidation after every tap and fresh capture for each input; no change to the action boundaries. Native test elixir target capped at six as an experimental comparison. Added capture/decode, normalization, tap duration, cache hits, and visual hand-change telemetry. Visual change does not prove deployment. No claims about real-phone speed until measured. All previous single-match constraints retained.

@@ -18,6 +18,7 @@ def replace_range(path, first, last, value):
 replace_range("pyclashbot/bot/worker.py","    def run(self) -> None:","\n\nclass _StoppableProcess",'''    def run(self) -> None:
         attach_worker_file_logging(self.session_log_path)
         logger = ProcessLogger(self.stats_queue)
+        controller = None
         try:
             if self.jobs.get("emulator") != EmulatorType.ADB:
                 raise ValueError("Select ADB Device for the single-match test.")
@@ -34,6 +35,8 @@ replace_range("pyclashbot/bot/worker.py","    def run(self) -> None:","\n\nclass
             logger.error(str(err))
             traceback.print_exc()
         finally:
+            if controller is not None:
+                logger.log(controller.report())
             logger.log("Single match test ended. No matchmaking or restart.")
             logger.flush()
 ''')
@@ -62,6 +65,7 @@ replace_once("scripts/setup_msi.py",'UPGRADE_CODE = "{494bebef-6fc5-42e5-98c8-d0
 replace_once("scripts/setup_msi.py",'    uac_admin=True,','    uac_admin=False,')
 replace_once("scripts/setup_msi.py",'        ROOT_DIR / "pyclashbot" / "__version__",','        ROOT_DIR / "pyclashbot" / "__version__",\n        ROOT_DIR / "LICENSE",\n        ROOT_DIR / "MODIFICATIONS.md",')
 replace_once("scripts/setup_msi.py",'"PY-CLA~1|py-clash-bot"','"PY-CLA~1|py-clash-startup-test"')
+replace_once("pyclashbot/bot/fight.py",'        elixir_amount = battle_strategy.select_elixir_amount()\n        wait_threshold, play_threshold = battle_strategy.get_thresholds()','        elixir_amount = battle_strategy.select_elixir_amount()\n        if getattr(emulator, "native_friendly", False):\n            elixir_amount = min(elixir_amount, 6)\n        wait_threshold, play_threshold = battle_strategy.get_thresholds()')
 tree=ast.parse(Path("pyclashbot/bot/worker.py").read_text(encoding="utf-8"))
 worker=next(n for n in tree.body if isinstance(n,ast.ClassDef) and n.name=="WorkerProcess")
 run=next(n for n in worker.body if isinstance(n,ast.FunctionDef) and n.name=="run")
