@@ -47,7 +47,7 @@ jobs:
           test -f "$sdk/platforms/android-35/android.jar"
       - name: Test and compile Kotlin
         working-directory: clash-local-app
-        run: gradle --no-daemon :app:testDebugUnitTest :app:compileDebugKotlin
+        run: bash ci-gradle-retry.sh :app:testDebugUnitTest :app:compileDebugKotlin
       - name: Restore permanent lab signing key
         shell: bash
         env:
@@ -68,7 +68,7 @@ jobs:
           echo "CLASH_LOCAL_SIGNER_SHA256=$fingerprint" >> "$GITHUB_ENV"
       - name: Build APK
         working-directory: clash-local-app
-        run: gradle --no-daemon :app:assembleDebug
+        run: bash ci-gradle-retry.sh :app:assembleDebug
       - name: Verify APK signer before upload
         shell: bash
         run: |
