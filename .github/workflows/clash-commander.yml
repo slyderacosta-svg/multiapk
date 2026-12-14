@@ -1,4 +1,4 @@
-name: Clash Commander Android v1.10
+name: Clash Commander Android v1.11
 on:
   push:
     branches: [clash-commander]
@@ -214,8 +214,8 @@ jobs:
                       .build()
                   val response = selectedClient.newCall(request).execute()''')
 
-          edit(gradle,'versionCode = 1','versionCode = 10')
-          edit(gradle,'versionName = "1.0"','versionName = "1.10"')
+          edit(gradle,'versionCode = 1','versionCode = 11')
+          edit(gradle,'versionName = "1.0"','versionName = "1.11"')
           gradle.write_text(re.sub(r'^\s*buildConfigField\("String", "GEMINI_API_KEY".*\n','\n',gradle.read_text(),flags=re.M))
           coach=src/'strategy/OpusCoach.kt'
           router=src/'command/CommandRouter.kt'
@@ -767,6 +767,185 @@ jobs:
           edit(session,'        event("session_end")','        PerformanceProbe.stop()\n        event("session_end")')
           edit(session,'"schema" to 1, "app_version" to "1.9"','"schema" to 2, "app_version" to "1.10"')
           edit(overlay,'if(registry.active) registry.stop() else registry.start()','if(registry.active) registry.stop() else registry.start(context)')
+          # Capture worker: bounded frame rate, reusable producer buffers, owned snapshots.
+          edit(cap,'import android.os.Handler\n','import android.os.Handler\nimport android.os.HandlerThread\nimport android.graphics.Canvas\nimport android.graphics.Rect\n')
+          edit(cap,'fun getLatestFrame(): Bitmap? = instance?.latestFrame?.get()','fun getLatestFrame(): Bitmap? = instance?.snapshot()')
+          edit(cap,'        var instance: ScreenCaptureService? = null','        @Volatile var instance: ScreenCaptureService? = null')
+          s=cap.read_text()
+          i=s.index('    private val latestFrame = AtomicReference<Bitmap?>(null)')
+          j=s.index('    private var screenWidth',i)
+          s=s[:i]+r'''    private val frameLock = Any()
+              private var front: Bitmap? = null
+              private var back: Bitmap? = null
+              private var scratch: Bitmap? = null
+              private val captureThread = HandlerThread("CommanderCapture")
+              private lateinit var captureHandler: Handler
+              @Volatile private var closing = false
+              private var lastCapture = 0L
+              private fun snapshot(): Bitmap? = synchronized(frameLock) {
+                  if (closing) null else front?.copy(Bitmap.Config.ARGB_8888, false)
+              }
+
+          '''+s[j:]
+          # Strip extra indentation introduced by YAML's literal block.
+          cap.write_text(s)
+          edit(cap,'        instance = this\n','        captureThread.start()\n        captureHandler = Handler(captureThread.looper)\n        instance = this\n')
+          s=cap.read_text()
+          i=s.index('        imageReader?.setOnImageAvailableListener')
+          j=s.index('        virtualDisplay =',i)
+          s=s[:i]+r'''        imageReader?.setOnImageAvailableListener({ reader ->
+                      if (closing) return@setOnImageAvailableListener
+                      val image = try { reader.acquireLatestImage() } catch (_: IllegalStateException) { null }
+                          ?: return@setOnImageAvailableListener
+                      try {
+                          val now = com.yoyostudios.clashcompanion.api.LatencyDiagnostics.now()
+                          if (now - lastCapture < 80L || closing) return@setOnImageAvailableListener
+                          lastCapture = now
+                          val plane = image.planes[0]
+                          val paddedWidth = plane.rowStride / plane.pixelStride
+                          val width = screenWidth
+                          val height = screenHeight
+                          val target = back?.takeIf { it.width == width && it.height == height }
+                              ?: Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888).also {
+                                  back?.recycle()
+                                  back=it
+                              }
+                          plane.buffer.rewind()
+                          if (paddedWidth == width) {
+                              target.copyPixelsFromBuffer(plane.buffer)
+                          } else {
+                              val padded = scratch?.takeIf { it.width == paddedWidth && it.height == height }
+                                  ?: Bitmap.createBitmap(paddedWidth,height,Bitmap.Config.ARGB_8888).also {
+                                      scratch?.recycle()
+                                      scratch=it
+                                  }
+                              padded.copyPixelsFromBuffer(plane.buffer)
+                              val area = Rect(0,0,width,height)
+                              Canvas(target).drawBitmap(padded,area,area,null)
+                          }
+                          synchronized(frameLock) {
+                              val old = front
+                              front = target
+                              back = old
+                          }
+                          com.yoyostudios.clashcompanion.api.PerformanceProbe.frame(
+                              com.yoyostudios.clashcompanion.api.LatencyDiagnostics.now()-now)
+                      } catch (e: Exception) {
+                          com.yoyostudios.clashcompanion.api.DiagnosticSession.event("capture_error",mapOf("class" to e.javaClass.simpleName))
+                          Log.w(TAG,"Screen capture conversion failed",e)
+                      } finally {
+                          image.close()
+                      }
+                  }, captureHandler)
+
+          '''+s[j:]
+          i=s.index('    override fun onDestroy()')
+          s=s[:i]+r'''    override fun onDestroy() {
+                  closing=true
+                  if (instance === this) instance=null
+                  com.yoyostudios.clashcompanion.api.DiagnosticSession.event("capture_destroyed")
+                  imageReader?.setOnImageAvailableListener(null,null)
+                  virtualDisplay?.release()
+                  mediaProjection?.stop()
+                  val reader=imageReader
+                  imageReader=null
+                  captureHandler.post {
+                      reader?.close()
+                      synchronized(frameLock) {
+                          front?.recycle(); front=null
+                          back?.recycle(); back=null
+                          scratch?.recycle(); scratch=null
+                      }
+                      captureThread.quitSafely()
+                  }
+                  super.onDestroy()
+              }
+          }
+          '''
+          cap.write_text(s)
+          hand=src/'detection/HandDetector.kt'
+          arena=src/'detection/ArenaDetector.kt'
+          # Snapshot is now owned by the consumer: remove redundant full-screen copies.
+          for consumer in (hand,arena):
+              s=consumer.read_text()
+              i=s.index('                val frame = ScreenCaptureService.getLatestFrame()')
+              j=s.index('                try {',s.index('if (safeCopy == null)',i))
+              interval='SCAN_INTERVAL_MS' if consumer==hand else 'POLL_INTERVAL_MS'
+              s=s[:i]+('                val safeCopy = ScreenCaptureService.getLatestFrame()\n'
+                        '                if (safeCopy == null) { delay('+interval+'); continue }\n\n')+s[j:]
+              consumer.write_text(s)
+          s=router.read_text()
+          i=s.index('        val frame = ScreenCaptureService.getLatestFrame()')
+          j=s.index('        try {',s.index('} ?: return null',i))
+          s=s[:i]+'        val safeCopy = ScreenCaptureService.getLatestFrame() ?: return null\n\n'+s[j:]
+          router.write_text(s)
+          # Match brightness: same pixels and arithmetic, but batch JNI reads.
+          s=hand.read_text()
+          i=s.index('        val crop = try {',s.index('private fun slotBrightness'))
+          j=s.index('\n    }',i)
+          s=s[:i]+r'''        val n=fw*fh
+                  val pixels=brightnessBuffer.get().let { old ->
+                      if(old.size>=n) old else IntArray(n).also { brightnessBuffer.set(it) }
+                  }
+                  frame.getPixels(pixels,0,fw,fx,fy,fw,fh)
+                  var brightnessSum=0L
+                  for(i in 0 until n) {
+                      val pixel=pixels[i]
+                      brightnessSum+=((pixel shr 16) and 0xFF)+((pixel shr 8) and 0xFF)+(pixel and 0xFF)
+                  }
+                  return brightnessSum/(n*3)
+          '''.rstrip()+s[j:]
+          s=s.replace('    private fun slotBrightness(', '    private val brightnessBuffer = ThreadLocal.withInitial { IntArray(0) }\n\n    private fun slotBrightness(',1)
+          s=s.replace('for ((slot, card) in merged) {','for ((slot, card) in merged.toMap()) {',1)
+          s=s.replace('val scanMs = System.currentTimeMillis() - scanStart','val scanMs = System.currentTimeMillis() - scanStart\n                    com.yoyostudios.clashcompanion.api.PerformanceProbe.scan(scanMs.coerceAtLeast(0))',1)
+          hand.write_text(s)
+          classifier=src/'detection/CardClassifier.kt'
+          s=classifier.read_text()
+          s=s.replace('    private var module: Module? = null','''    private var module: Module? = null
+              private val normPattern=Regex("[^a-z0-9]")
+              private var cachedDeck: List<Pair<String,String>>?=null
+              private var cachedIndices: List<Pair<Int,String>> = emptyList()
+          ''',1)
+          for name in ('init','classify','classifyHand','destroy'):
+              s=s.replace('    fun '+name+'(', '    @Synchronized fun '+name+'(',1)
+          i=s.index('        fun norm(s: String): String')
+          j=s.index('        if (deckIndices.isEmpty())',i)
+          s=s[:i]+r'''        fun norm(s:String)=s.lowercase().replace(normPattern,"")
+                  val signature=DeckManager.currentDeck.map { it.key to it.name }
+                  if (signature != cachedDeck) {
+                      val mapped=mutableListOf<Pair<Int,String>>()
+                      for ((key,name) in signature) {
+                          val wantKey=norm(key)
+                          val wantName=norm(name)
+                          val match=idx2key.entries.firstOrNull {
+                              it.value==key || norm(it.value)==wantKey || norm(it.value)==wantName
+                          }
+                          if(match!=null) mapped.add(match.key to name)
+                      }
+                      cachedIndices=mapped
+                      cachedDeck=signature
+                  }
+                  val deckIndices=cachedIndices
+
+          '''+s[j:]
+          s=s.replace('            val probs = classifyRaw(crop)\n            crop.recycle()','            val probs = try { classifyRaw(crop) } finally { if(crop !== frame) crop.recycle() }',1)
+          s=s.replace('        module = null\n        idx2key = emptyMap()\n        Log.i','        module = null\n        idx2key = emptyMap()\n        cachedDeck=null\n        cachedIndices=emptyList()\n        Log.i',1)
+          classifier.write_text(s)
+          # Add classifier timing to existing device samples, not to each frame's JSON.
+          probe=src/'api/PerformanceProbe.kt'
+          edit(probe,'    private class Probe(private val context:Context) {','    fun scan(ms:Long) { current?.let { it.scans.incrementAndGet(); it.scanTime.addAndGet(ms) } }\n\n    private class Probe(private val context:Context) {')
+          edit(probe,'        val frames=AtomicLong()','        val frames=AtomicLong()\n        val scans=AtomicLong()\n        val scanTime=AtomicLong()')
+          edit(probe,'        private var lastFrames=0L','        private var lastFrames=0L\n        private var lastScans=0L\n        private var lastScanTime=0L')
+          edit(probe,'        private var tick=0','        private var tick=0')
+          edit(probe,'if(tick++ % 5 == 0) sample()','if(++tick % 5 == 0) sample()')
+          edit(probe,'            val count=frames.get()','            val count=frames.get()\n            val scanCount=scans.get()\n            val scanCost=scanTime.get()\n            val scanDelta=scanCount-lastScans')
+          edit(probe,'                "capture_frames" to countDelta,','                "capture_frames" to countDelta,\n                "classifier_scans" to scanDelta,\n                "classifier_mean_ms" to if(scanDelta>0) (scanCost-lastScanTime).toDouble()/scanDelta else null,')
+          edit(probe,'            lastSample=t; lastCpu=cpu;','            lastScans=scanCount; lastScanTime=scanCost\n            lastSample=t; lastCpu=cpu;')
+          edit(session,'"schema" to 2, "app_version" to "1.10"','"schema" to 3, "app_version" to "1.11"')
+          # Assert the owned-frame API has only reviewed consumers.
+          callers=[str(f.relative_to(src)) for f in src.rglob('*.kt') if 'ScreenCaptureService.getLatestFrame()' in f.read_text()]
+          assert set(callers)=={'detection/HandDetector.kt','detection/ArenaDetector.kt','command/CommandRouter.kt'}, callers
+          print("Capture worker, bitmap reuse and allocation-safe vision pipeline patched.")
           print("Device performance samples enabled only during diagnostic recording.")
           print("Bounded session diagnostics and JSON export added.")
           print("Latency diagnostics added without changing decision or gesture timings.")
@@ -813,11 +992,11 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
           mkdir -p ../dist
-          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.10.apk
-          sha256sum ../dist/Clash-Commander-v1.10.apk > ../dist/SHA256SUMS.txt
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.11.apk
+          sha256sum ../dist/Clash-Commander-v1.11.apk > ../dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Clash-Commander-v1.10
+          name: Clash-Commander-v1.11
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -829,6 +1008,6 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum Clash-Commander-v1.10.apk > SHA256SUMS.txt
+          sha256sum Clash-Commander-v1.11.apk > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
-          gh release create clash-commander-v1.10 Clash-Commander-v1.10.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title "Clash Commander v1.10" --notes "Device resource and main-thread diagnostics; existing settings unchanged. Based on MIT-licensed Clash Commander by youssofal." --prerelease
+          gh release create clash-commander-v1.11 Clash-Commander-v1.11.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title "Clash Commander v1.11" --notes "Capture worker, reusable bitmaps, reduced allocation pressure and extended diagnostics; decision settings unchanged. Based on MIT-licensed Clash Commander by youssofal." --prerelease
