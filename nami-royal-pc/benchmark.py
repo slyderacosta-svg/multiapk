@@ -6,7 +6,7 @@ import numpy as np
 ROOT=Path(__file__).resolve().parent
 DATA=ROOT/"data"
 def hardware():
-    m=psutil.virtual_memory();d=psutil.disk_usage(ROOT)
+    m=psutil.virtual_memory();d=psutil.disk_usage(str(ROOT))
     return {"system":platform.platform(),"processor":platform.processor(),
             "physical_cores":psutil.cpu_count(logical=False),"logical_cores":psutil.cpu_count(),
             "ram_total_gib":round(m.total/2**30,2),"ram_available_gib":round(m.available/2**30,2),
