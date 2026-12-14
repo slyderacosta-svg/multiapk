@@ -1,0 +1,1 @@
+{"source":"synthetic example, not match data","version":"1","frames":[{"frame":0,"detections":[{"label":"knight","box":[10,20,40,65],"side":"enemy"}],"elixir":{"self":5,"enemy":{"value":5,"error":1}}},{"frame":1,"detections":[{"label":"knight","box":[11,21,41,66],"side":"enemy"}],"rates":{"self":[0.3,0.3],"enemy":[0.3,0.3]}}]}

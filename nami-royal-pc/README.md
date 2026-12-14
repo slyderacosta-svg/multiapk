@@ -1,20 +1,14 @@
-# Nami Royal PC — laboratorio offline v0.1
-Aplicación independiente para analizar grabaciones terminadas y escenarios sintéticos. Sin captura en vivo, control del juego ni APIs obligatorias.
-
-## Arquitectura
-- Importador de vídeo local y anotaciones JSONL con tiempo, clase, caja, identidad y confianza; procedencia y versión del conjunto obligatorias.
-- Adaptador de inferencia CPU ONNX, con modelos externos verificados y etiquetas específicas; no asumir que pesos COCO reconocen cartas.
-- Seguimiento temporal offline con evaluación de identidades y oclusiones contra anotaciones.
-- Elixir de ambos jugadores: importar valores visibles o anotados; marcar estimaciones retrospectivas y desconocidos por separado. No inventar valores.
-- SQLite: sesiones, fotogramas, observaciones, anotaciones y resultados; separación por partida para entrenamiento y evaluación.
-- Predicción offline: evaluar modelos de resultados de partidas y escenarios sintéticos, con particiones temporales y métricas de calibración; sin recomendaciones durante partidas.
-- Banco de pruebas aislado: medir latencia p50/p95, RAM máxima, CPU y precisión. Empezar por modelos grandes compatibles, bajar si hay paginación o falta de memoria.
-- UI Windows: visor de grabaciones, estado de modelos, informes y exportación.
-- No emulador necesario para la primera fase.
-
-## Candidatos
-KataCR (https://github.com/wty-yy/KataCR): revisar licencia de pesos y datos por separado, formato de exportación y compatibilidad CPU. No descargar automáticamente.
-YOLO11x/l/m/s: candidatos de arquitectura, requieren pesos especializados y revisión de licencia.
-Qwen3 8B cuantizado: solo prueba aislada si RAM disponible lo permite; no necesario para visión.
-## Criterios de aceptación
-Pruebas sintéticas reproducibles; importación de vídeo local; resultados claramente marcados como anotados o inferidos; benchmark en Windows real; no afirmar precisión sin datos etiquetados.
+# Nami Royal PC v0.1 — motor local
+Windows 10/11 x64, Python 3.11. Abrir PowerShell en esta carpeta y ejecutar:
+`powershell -ExecutionPolicy Bypass -File .\install.ps1`
+Instala dependencias, ejecuta pruebas y abre la interfaz. No requiere Gemini.
+## Funciones
+- Video local, inferencia ONNX CPU y anotaciones JSON, seguimiento por identidad y oclusión corta. La inferencia acepta exportaciones YOLO crudas [1,4+C,N] o transpuestas, no formatos arbitrarios. Las etiquetas y la licencia de los pesos son responsabilidad de la fuente; no se incluyen pesos reales todavía.
+- Elixir: intervalos por jugador, observación y costos anotados; tasas configurables por intervalo. Sin dato de regeneración se ensancha el intervalo. No deduce automáticamente una jugada desde una aparición de tropa. Elixir desconocido no es cero.
+- SQLite guarda fotogramas, tracks y eventos con origen. Predicción inicial por transiciones empíricas de eventos anotados en sesiones anteriores completadas, mínimo cinco muestras; no es una red entrenada ni una probabilidad calibrada.
+- Informe JSON con latencia p50/p95, memoria RSS muestreada, FPS efectivos, CPU de proceso y errores; configurable 1–32 hilos (inicial 12).
+- Probar primero modelos especializados grandes, aislados; no cargar un LLM a la vez. Modelo ONNX y manifiesto con SHA256, licencia, fuente y etiquetas exactas. Ejemplo en examples/. No se descargan pesos automáticamente.
+## Fuentes candidatas
+KataCR https://github.com/wty-yy/KataCR (revisar pesos, etiquetas, licencia y exportación CPU). API oficial https://developer.clashroyale.com/ para estadísticas históricas, no fotogramas o tiempos precisos de jugadas. Datos visuales requieren grabaciones y anotaciones con procedencia.
+## Estado
+Primera implementación de escritorio; falta integrar modelos reales, OCR de elixir, identificación automática de jugadas, entrenamiento especializado y pruebas en Windows físico. No incluye integración de emulador ni teléfono. Pruebas sintéticas verifican lógica, no precisión visual.
