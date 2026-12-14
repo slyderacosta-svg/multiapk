@@ -1,4 +1,4 @@
-name: Clash Commander Android v1.4
+name: Clash Commander Android v1.5
 on:
   push:
     branches: [clash-commander]
@@ -204,8 +204,8 @@ jobs:
           edit(gem,'                add("thinkingConfig", JsonObject().apply {\n                    addProperty("thinkingLevel", "minimal")\n                })\n','')
           edit(gem,'Log.e(TAG, "GEMINI: Error ${response.code}: ${responseBody.take(300)}")','Log.e(TAG, "GEMINI: Error ${response.code}")')
           edit(gem,'throw RuntimeException("Gemini API error ${response.code}: ${responseBody.take(200)}")','throw RuntimeException("Gemini API error ${response.code}")')
-          edit(gradle,'versionCode = 1','versionCode = 4')
-          edit(gradle,'versionName = "1.0"','versionName = "1.4"')
+          edit(gradle,'versionCode = 1','versionCode = 5')
+          edit(gradle,'versionName = "1.0"','versionName = "1.5"')
           gradle.write_text(re.sub(r'^\s*buildConfigField\("String", "GEMINI_API_KEY".*\n','\n',gradle.read_text(),flags=re.M))
           coach=src/'strategy/OpusCoach.kt'
           router=src/'command/CommandRouter.kt'
@@ -309,6 +309,86 @@ jobs:
                                   overlay?.updateStatus("Gemini: límite o acceso denegado")
                                   break
                               }''')
+          overlay=src/'overlay/OverlayManager.kt'
+          for old,new in {
+              'Play Clash Royale With Your Voice':'Controla Clash Royale con tu voz',
+              'Share Deck from Clash Royale':'Compartir mazo desde Clash Royale',
+              'LOADED':'CARGADO','OPEN CR':'ABRIR CR',
+              'Screen Overlay':'Ventana flotante','Tap Control':'Control táctil',
+              'Microphone':'Micrófono','Screen Capture':'Captura de pantalla',
+              'Voice Engine':'Motor de voz','LAUNCH COMMANDER':'INICIAR COMMANDER',
+              'READY':'LISTO','LOADING...':'CARGANDO...','TAP':'ACTIVAR',
+              'No deck loaded':'Sin mazo cargado','Share a deck link from Clash Royale':'Comparte tu mazo desde Clash Royale',
+              'DECK':'MAZO','Done':'Listo'
+          }.items():
+              data=screen.read_text()
+              assert '"'+old+'"' in data, old
+              screen.write_text(data.replace('"'+old+'"','"'+new+'"'))
+          edit(main,'opusStatus.value = "Analyzing deck..."','opusStatus.value = "Analizando mazo..."')
+          edit(overlay,'    private var autopilotText: TextView? = null','    private var autopilotText: TextView? = null\n    private var autopilotButton: Button? = null')
+          for old,new in {
+              'AI AUTOPILOT ACTIVE':'MODO AUTOMÁTICO ACTIVO','Clash Companion Ready':'Listo',
+              'Listen':'Escuchar','Stop':'Parar voz','Min':'Minimizar','Close':'Cerrar'
+          }.items():
+              data=overlay.read_text()
+              assert '"'+old+'"' in data,old
+              overlay.write_text(data.replace('"'+old+'"','"'+new+'"'))
+          edit(overlay,'        buttonRow.addView(btnListen)','''        buttonRow.addView(btnListen)
+                  val btnAuto = Button(context).apply {
+                      text = if (CommandRouter.isAutopilot) "Detener auto" else "Modo auto"
+                      textSize = 11f
+                      minWidth = 0; minimumWidth = 0
+                      minHeight = 0; minimumHeight = 0
+                      setPadding(12,6,12,6)
+                      setOnClickListener {
+                          if (CommandRouter.isAutopilot) CommandRouter.stopAutopilot()
+                          else CommandRouter.startAutopilot()
+                      }
+                  }
+                  autopilotButton=btnAuto
+                  buttonRow.addView(btnAuto)''')
+          edit(overlay,'            autopilotText = null','            autopilotText = null\n            autopilotButton = null')
+          edit(overlay,'        autopilotText?.visibility = if (active) View.VISIBLE else View.GONE','        autopilotText?.visibility = if (active) View.VISIBLE else View.GONE\n        autopilotButton?.text = if (active) "Detener auto" else "Modo auto"')
+          edit(overlay,'        statusText?.text = message','        statusText?.text = spanishStatus(message)')
+          edit(overlay,'    fun updateHandDisplay(hand: Map<Int, String>) {',r'''    private fun spanishStatus(message: String): String {
+                  val lower=message.lowercase(java.util.Locale.ROOT)
+                  return when {
+                      lower.contains("límite") || lower.contains("acceso denegado") -> "Gemini: límite de solicitudes o acceso denegado."
+                      lower.contains("needs api key") -> "Configura tu clave de Gemini."
+                      lower.contains("accessibility") -> "Activa el control táctil."
+                      lower.contains("speech service") -> "Activa el motor de voz."
+                      lower.startsWith("autopilot stopped") -> "Modo automático detenido."
+                      lower.startsWith("autopilot already") || lower.startsWith("autopilot:") -> "Modo automático activo."
+                      lower.startsWith("smart: thinking") -> "Consultando a Gemini..."
+                      lower.startsWith("smart: wait") -> "Esperando. Comando no claro o información insuficiente."
+                      lower.startsWith("auto: wait") -> "Modo automático: esperando."
+                      lower.startsWith("smart: error") -> "Gemini no respondió correctamente."
+                      lower.startsWith("smart: bad") || lower.startsWith("smart: unknown") -> "Respuesta de Gemini no válida."
+                      lower.contains("not in hand") -> "Carta no disponible."
+                      lower.startsWith("auto:") -> "Modo automático: ejecutando acción."
+                      lower.startsWith("smart:") -> "Modo inteligente: ejecutando acción."
+                      lower.startsWith("fast:") -> "Ejecutando comando de voz."
+                      lower.startsWith("queue cleared") -> "Cola eliminada."
+                      lower.startsWith("queue") || lower.startsWith("then:") -> "Acción en cola."
+                      lower.startsWith("target:") || lower.startsWith("rule") -> "Procesando comando."
+                      lower.startsWith("where?") -> "Indica una posición."
+                      lower.startsWith("low confidence") -> "No entendí bien el comando."
+                      lower.startsWith("error") -> "No se pudo ejecutar la acción."
+                      lower.startsWith("scanning") -> "Reconociendo cartas..."
+                      lower=="listening..." -> "Escuchando..."
+                      lower=="stopped listening" -> "Micrófono detenido."
+                      lower=="wait..." -> "Espera un momento."
+                      else -> message
+                  }
+              }
+
+              fun updateHandDisplay(hand: Map<Int, String>) {''')
+          edit(overlay,'StringBuilder("Hand:','StringBuilder("Mano:')
+          edit(overlay,' | Next: ',' | Siguiente: ')
+          edit(overlay,'sb.append("\\nQueue:\\n$queueInfo")','sb.append("\\nAcciones pendientes")')
+          edit(overlay,'sb.append("\\nRules:\\n$rulesInfo")','sb.append("\\nReglas activas")')
+          edit(overlay,'sb.append("\\nArena: $detCount detected")','sb.append("\\nArena: $detCount detectados")')
+          print("Spanish main screen and simplified overlay added.")
           print("Gemini strategy and local quota configured; no credentials embedded.")
           PY
       - name: Restore models and native libraries from official v1.1 APK
@@ -351,11 +431,11 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
           mkdir -p ../dist
-          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.4.apk
-          sha256sum ../dist/Clash-Commander-v1.4.apk > ../dist/SHA256SUMS.txt
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.5.apk
+          sha256sum ../dist/Clash-Commander-v1.5.apk > ../dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Clash-Commander-v1.4
+          name: Clash-Commander-v1.5
           path: dist/
           if-no-files-found: error
           retention-days: 14
