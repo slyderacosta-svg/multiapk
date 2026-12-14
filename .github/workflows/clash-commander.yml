@@ -1,4 +1,4 @@
-name: Clash Commander Android v1.5
+name: Clash Commander Android v1.6
 on:
   push:
     branches: [clash-commander]
@@ -114,7 +114,6 @@ jobs:
               @Synchronized fun count():Int=if(prefs.getString("day","")==today()) prefs.getInt("count",0) else 0
               @Synchronized fun record() {
                   check(::context.isInitialized) { "Gemini not initialized" }
-                  check(count()<30) { "LOCAL_QUOTA" }
                   check(prefs.edit().putString("day",today()).putInt("count",count()+1).commit())
               }
           }
@@ -137,7 +136,7 @@ jobs:
                       setSingleLine(true)
                       setText(settings.model)
                   }
-                  val status=android.widget.TextView(this).apply { text="Solicitudes hoy: "+settings.count()+" / 30" }
+                  val status=android.widget.TextView(this).apply { text="Solicitudes hoy: "+settings.count() }
                   form.addView(key); form.addView(model); form.addView(status)
                   val dialog=android.app.AlertDialog.Builder(this).setTitle("Configurar Gemini")
                       .setView(form).setPositiveButton("Guardar",null)
@@ -175,7 +174,7 @@ jobs:
                                           is java.net.SocketTimeoutException -> "Tiempo de espera agotado."
                                           is java.net.UnknownHostException -> "No se pudo resolver el servidor."
                                           is java.io.IOException -> "Error de red: "+e.javaClass.simpleName
-                                          else -> if(e.message=="LOCAL_QUOTA") "Límite local de 30 solicitudes al día." else "Error local o respuesta inesperada: "+e.javaClass.simpleName
+                                          else -> "Error local o respuesta inesperada: "+e.javaClass.simpleName
                                       }
                                       else -> "Gemini HTTP "+code
                                   }
@@ -204,8 +203,8 @@ jobs:
           edit(gem,'                add("thinkingConfig", JsonObject().apply {\n                    addProperty("thinkingLevel", "minimal")\n                })\n','')
           edit(gem,'Log.e(TAG, "GEMINI: Error ${response.code}: ${responseBody.take(300)}")','Log.e(TAG, "GEMINI: Error ${response.code}")')
           edit(gem,'throw RuntimeException("Gemini API error ${response.code}: ${responseBody.take(200)}")','throw RuntimeException("Gemini API error ${response.code}")')
-          edit(gradle,'versionCode = 1','versionCode = 5')
-          edit(gradle,'versionName = "1.0"','versionName = "1.5"')
+          edit(gradle,'versionCode = 1','versionCode = 6')
+          edit(gradle,'versionName = "1.0"','versionName = "1.6"')
           gradle.write_text(re.sub(r'^\s*buildConfigField\("String", "GEMINI_API_KEY".*\n','\n',gradle.read_text(),flags=re.M))
           coach=src/'strategy/OpusCoach.kt'
           router=src/'command/CommandRouter.kt'
@@ -271,7 +270,6 @@ jobs:
                   catch(e:Exception) {
                       val code=Regex("Gemini API error (\\d+)").find(e.message.orEmpty())?.groupValues?.get(1)
                       onProgress(when {
-                          e.message=="LOCAL_QUOTA" -> "Límite diario local alcanzado"
                           code=="429" -> "Cuota de Gemini agotada"
                           code!=null -> "Gemini HTTP "+code
                           else -> "No se pudo generar estrategia"
@@ -294,7 +292,7 @@ jobs:
           edit(main,'opusStatus.value = "Playbook loaded"\n                opusComplete.value = true\n            }','opusStatus.value = "Estrategia guardada"\n                opusComplete.value = true\n            } else {\n                triggerOpusAnalysis(DeckManager.currentDeck)\n            }')
           edit(screen,'text = if (opusComplete) "Strategy Ready" else "Analyzing..."','text = opusStatus')
           edit(screen,'                DeckCard(\n                    cards = deck,','                androidx.compose.material3.Button(onClick = { activity.analyzeDeckWithGemini() }) { androidx.compose.material3.Text("Analizar mazo con Gemini") }\n                DeckCard(\n                    cards = deck,')
-          edit(router,'private const val AUTOPILOT_INTERVAL_MS = 4000L','private const val AUTOPILOT_INTERVAL_MS = 10000L')
+          assert "private const val AUTOPILOT_INTERVAL_MS = 4000L" in router.read_text()
           edit(router,'- NEVER return "wait" unless user explicitly asks to wait. Always play a card.','- Return wait when resources or the state are uncertain, or there is no justified action.')
           edit(router,'Or ONLY if user says wait:','Or when waiting is appropriate:')
           edit(router,'"AUTOPILOT: You MUST play a card NOW from your current hand. " +\n                                "Never return wait — always play something. "','''"AUTOPILOT: Evaluate the state; waiting is valid. " +
@@ -303,7 +301,7 @@ jobs:
           edit(router,'                    Log.w(TAG, "CMD: AUTOPILOT error: ${e.message}")\n                    isBusy = false','''                    if(e is kotlinx.coroutines.CancellationException) throw e
                               Log.w(TAG, "CMD: AUTOPILOT error: ${e.message}")
                               isBusy = false
-                              if(e.message=="LOCAL_QUOTA" || e.message?.contains("Gemini API error 429")==true ||
+                              if(e.message?.contains("Gemini API error 429")==true ||
                                   e.message?.contains("Gemini API error 403")==true) {
                                   stopAutopilot()
                                   overlay?.updateStatus("Gemini: límite o acceso denegado")
@@ -389,7 +387,7 @@ jobs:
           edit(overlay,'sb.append("\\nRules:\\n$rulesInfo")','sb.append("\\nReglas activas")')
           edit(overlay,'sb.append("\\nArena: $detCount detected")','sb.append("\\nArena: $detCount detectados")')
           print("Spanish main screen and simplified overlay added.")
-          print("Gemini strategy and local quota configured; no credentials embedded.")
+          print("Gemini strategy and request counter configured; no credentials embedded.")
           PY
       - name: Restore models and native libraries from official v1.1 APK
         working-directory: commander
@@ -431,11 +429,11 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
           mkdir -p ../dist
-          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.5.apk
-          sha256sum ../dist/Clash-Commander-v1.5.apk > ../dist/SHA256SUMS.txt
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.6.apk
+          sha256sum ../dist/Clash-Commander-v1.6.apk > ../dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Clash-Commander-v1.5
+          name: Clash-Commander-v1.6
           path: dist/
           if-no-files-found: error
           retention-days: 14
