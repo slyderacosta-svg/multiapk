@@ -1,4 +1,4 @@
-name: Clash Commander Android v1.7
+name: Clash Commander Android v1.8
 on:
   push:
     branches: [clash-commander]
@@ -214,8 +214,8 @@ jobs:
                       .build()
                   val response = selectedClient.newCall(request).execute()''')
 
-          edit(gradle,'versionCode = 1','versionCode = 7')
-          edit(gradle,'versionName = "1.0"','versionName = "1.7"')
+          edit(gradle,'versionCode = 1','versionCode = 8')
+          edit(gradle,'versionName = "1.0"','versionName = "1.8"')
           gradle.write_text(re.sub(r'^\s*buildConfigField\("String", "GEMINI_API_KEY".*\n','\n',gradle.read_text(),flags=re.M))
           coach=src/'strategy/OpusCoach.kt'
           router=src/'command/CommandRouter.kt'
@@ -401,6 +401,104 @@ jobs:
           edit(overlay,'sb.append("\\nQueue:\\n$queueInfo")','sb.append("\\nAcciones pendientes")')
           edit(overlay,'sb.append("\\nRules:\\n$rulesInfo")','sb.append("\\nReglas activas")')
           edit(overlay,'sb.append("\\nArena: $detCount detected")','sb.append("\\nArena: $detCount detectados")')
+          (src/'api/LatencyDiagnostics.kt').write_text(r'''
+          package com.yoyostudios.clashcompanion.api
+          import android.os.SystemClock
+          import android.util.Log
+          import okhttp3.Call
+          import okhttp3.EventListener
+          import okhttp3.Protocol
+          import okhttp3.Response
+          import java.io.IOException
+          import java.net.InetAddress
+          import java.net.InetSocketAddress
+          import java.net.Proxy
+
+          object LatencyDiagnostics {
+              @Volatile private var latest = "API: sin mediciones"
+              @Volatile private var local = "Local: sin mediciones"
+              @Volatile private var gesture = "Toques: sin mediciones"
+              fun now(): Long = SystemClock.elapsedRealtime()
+              fun report(): String = "$latest\n$local\n$gesture"
+              fun local(prep:Long, api:Long, decision:Long) {
+                  local="Local: preparar $prep ms | llamada $api ms | interpretar $decision ms"
+                  Log.i("CommanderLatency",local)
+              }
+              fun gesture(elapsed:Long, result:String) {
+                  gesture="Toques: $elapsed ms | $result"
+                  Log.i("CommanderLatency",gesture)
+              }
+              class Trace : EventListener() {
+                  private var start=0L
+                  private var dnsStart=0L
+                  private var dns=0L
+                  private var connectStart=0L
+                  private var connect=0L
+                  private var sentStart=0L
+                  private var sentEnd=0L
+                  private var headers=0L
+                  private var bodyEnd=0L
+                  private var stage="inicio"
+                  private var code=0
+                  private var model=""
+                  private fun duration(a:Long,b:Long):String = if(a>0 && b>=a) (b-a).toString()+" ms" else "—"
+                  private fun publish(end:Long, result:String) {
+                      latest="API $model | $result | total "+duration(start,end)+"\nDNS $dns ms | conexión $connect ms | envío "+duration(sentStart,sentEnd)+"\nEspera HTTP "+duration(sentEnd,headers)+" | descarga "+duration(headers,bodyEnd)
+                      Log.i("CommanderLatency",latest.replace('\n',' '))
+                  }
+                  override fun callStart(call:Call) { start=now(); model=call.request().url.encodedPath.substringAfterLast('/').substringBefore(':'); latest="API $model: consultando..." }
+                  override fun dnsStart(call:Call, domainName:String) { stage="DNS"; dnsStart=now() }
+                  override fun dnsEnd(call:Call, domainName:String, inetAddressList:List<InetAddress>) { dns+=now()-dnsStart }
+                  override fun connectStart(call:Call, inetSocketAddress:InetSocketAddress, proxy:Proxy) { stage="conexión"; connectStart=now() }
+                  override fun connectEnd(call:Call, inetSocketAddress:InetSocketAddress, proxy:Proxy, protocol:Protocol?) { connect+=now()-connectStart }
+                  override fun requestHeadersStart(call:Call) { stage="envío"; sentStart=now() }
+                  override fun requestBodyEnd(call:Call, byteCount:Long) { sentEnd=now(); stage="espera HTTP" }
+                  override fun responseHeadersEnd(call:Call, response:Response) { headers=now(); code=response.code; stage="descarga" }
+                  override fun responseBodyEnd(call:Call, byteCount:Long) { bodyEnd=now() }
+                  override fun callEnd(call:Call) { publish(now(),"HTTP $code") }
+                  override fun callFailed(call:Call, ioe:IOException) { publish(now(),"fallo en $stage: "+ioe.javaClass.simpleName) }
+              }
+          }
+          '''.lstrip())
+          edit(gem,'private val client = OkHttpClient.Builder()','private val client = OkHttpClient.Builder()\n        .eventListenerFactory { LatencyDiagnostics.Trace() }')
+          edit(router,'                    val startMs = System.currentTimeMillis()\n\n                    val result = withContext(Dispatchers.IO) {','                    val startMs = System.currentTimeMillis()\n                    val diagnosticStart = com.yoyostudios.clashcompanion.api.LatencyDiagnostics.now()\n                    var diagnosticPrepared = diagnosticStart\n\n                    val result = withContext(Dispatchers.IO) {')
+          data=router.read_text()
+          i=data.index('                    var diagnosticPrepared = diagnosticStart')
+          head,tail=data[:i],data[i:]
+          tail=tail.replace('                        val arenaImg = captureArenaImageBase64()\n','                        val arenaImg = captureArenaImageBase64()\n                        diagnosticPrepared = com.yoyostudios.clashcompanion.api.LatencyDiagnostics.now()\n',1)
+          tail=tail.replace('                    val elapsed = System.currentTimeMillis() - startMs\n','                    val diagnosticReturned = com.yoyostudios.clashcompanion.api.LatencyDiagnostics.now()\n                    val elapsed = System.currentTimeMillis() - startMs\n',1)
+          tail=tail.replace('                    val reasoning = json.get("reasoning")?.asString ?: ""\n','                    val reasoning = json.get("reasoning")?.asString ?: ""\n                    com.yoyostudios.clashcompanion.api.LatencyDiagnostics.local(diagnosticPrepared-diagnosticStart, diagnosticReturned-diagnosticPrepared, com.yoyostudios.clashcompanion.api.LatencyDiagnostics.now()-diagnosticReturned)\n',1)
+          router.write_text(head+tail)
+          access=src/'accessibility/ClashCompanionAccessibilityService.kt'
+          edit(access,'        val tapOk = safeTap(slotX, slotY, object : GestureResultCallback() {','        val diagnosticStart = com.yoyostudios.clashcompanion.api.LatencyDiagnostics.now()\n        fun report(result:String) = com.yoyostudios.clashcompanion.api.LatencyDiagnostics.gesture(com.yoyostudios.clashcompanion.api.LatencyDiagnostics.now()-diagnosticStart,result)\n        val tapOk = safeTap(slotX, slotY, object : GestureResultCallback() {')
+          edit(access,'                    safeTap(zoneX, zoneY)','''                    val accepted = safeTap(zoneX, zoneY, object : GestureResultCallback() {
+                              override fun onCompleted(gestureDescription: GestureDescription?) { report("Android completó los toques") }
+                              override fun onCancelled(gestureDescription: GestureDescription?) { report("Segundo toque cancelado") }
+                          })
+                          if (!accepted) report("Segundo toque rechazado")''')
+          edit(access,'                Log.w(TAG, "Card slot tap cancelled")','                report("Primer toque cancelado")\n                Log.w(TAG, "Card slot tap cancelled")')
+          edit(access,'        if (!tapOk) {','        if (!tapOk) {\n            report("Primer toque rechazado")')
+          edit(overlay,'    private var handText: TextView? = null','    private var handText: TextView? = null\n    private var diagnosticsText: TextView? = null')
+          edit(overlay,'            CommandRouter.checkQueue()\n            handler.postDelayed(this, 2000)','            CommandRouter.checkQueue()\n            diagnosticsText?.text = com.yoyostudios.clashcompanion.api.LatencyDiagnostics.report()\n            handler.postDelayed(this, 2000)')
+          edit(overlay,'        layout.addView(handDisplay)','''        layout.addView(handDisplay)
+                  diagnosticsText = TextView(context).apply {
+                      text = com.yoyostudios.clashcompanion.api.LatencyDiagnostics.report()
+                      textSize = 10f
+                      setTextColor(Color.WHITE)
+                      maxLines = 8
+                      visibility = View.GONE
+                  }
+                  layout.addView(diagnosticsText)''')
+          edit(overlay,'        layout.addView(buttonRow)','''        layout.addView(buttonRow)
+                  layout.addView(Button(context).apply {
+                      text = "Diagnóstico"
+                      textSize = 11f
+                      setOnClickListener {
+                          diagnosticsText?.let { it.visibility = if (it.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+                      }
+                  })''')
+          edit(overlay,'            handText = null','            handText = null\n            diagnosticsText = null')
+          print("Latency diagnostics added without changing decision or gesture timings.")
           print("Spanish main screen and simplified overlay added.")
           print("Gemini strategy and request counter configured; no credentials embedded.")
           PY
@@ -444,11 +542,11 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
           mkdir -p ../dist
-          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.7.apk
-          sha256sum ../dist/Clash-Commander-v1.7.apk > ../dist/SHA256SUMS.txt
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.8.apk
+          sha256sum ../dist/Clash-Commander-v1.8.apk > ../dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Clash-Commander-v1.7
+          name: Clash-Commander-v1.8
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -460,6 +558,6 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum Clash-Commander-v1.7.apk > SHA256SUMS.txt
+          sha256sum Clash-Commander-v1.8.apk > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
-          gh release create clash-commander-v1.7 Clash-Commander-v1.7.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title "Clash Commander v1.7" --notes "Connection and deck analysis timeout diagnostics; existing tactical settings unchanged. Based on MIT-licensed Clash Commander by youssofal." --prerelease
+          gh release create clash-commander-v1.8 Clash-Commander-v1.8.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title "Clash Commander v1.8" --notes "HTTP phase and local latency diagnostics; existing settings unchanged. Based on MIT-licensed Clash Commander by youssofal." --prerelease
