@@ -1,4 +1,4 @@
-name: Clash Commander Android v1.9
+name: Clash Commander Android v1.10
 on:
   push:
     branches: [clash-commander]
@@ -214,8 +214,8 @@ jobs:
                       .build()
                   val response = selectedClient.newCall(request).execute()''')
 
-          edit(gradle,'versionCode = 1','versionCode = 9')
-          edit(gradle,'versionName = "1.0"','versionName = "1.9"')
+          edit(gradle,'versionCode = 1','versionCode = 10')
+          edit(gradle,'versionName = "1.0"','versionName = "1.10"')
           gradle.write_text(re.sub(r'^\s*buildConfigField\("String", "GEMINI_API_KEY".*\n','\n',gradle.read_text(),flags=re.M))
           coach=src/'strategy/OpusCoach.kt'
           router=src/'command/CommandRouter.kt'
@@ -631,6 +631,143 @@ jobs:
                           val result=try { registry.export(activity) } catch(e:Exception) { "Error de exportación: "+e.javaClass.simpleName }
                           android.widget.Toast.makeText(activity,result,android.widget.Toast.LENGTH_LONG).show()
                       }) { androidx.compose.material3.Text("Exportar diagnóstico") }''')
+          (src/'api/PerformanceProbe.kt').write_text(r'''
+          package com.yoyostudios.clashcompanion.api
+
+          import android.app.ActivityManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.os.BatteryManager
+          import android.os.Build
+          import android.os.Debug
+          import android.os.Handler
+          import android.os.Looper
+          import android.os.PowerManager
+          import android.os.Process
+          import java.util.concurrent.Executors
+          import java.util.concurrent.TimeUnit
+          import java.util.concurrent.atomic.AtomicLong
+
+          object PerformanceProbe {
+              @Volatile private var current: Probe? = null
+              private fun now()=LatencyDiagnostics.now()
+              @Synchronized fun start(context:Context) {
+                  if(current!=null) return
+                  val probe=Probe(context.applicationContext)
+                  current=probe
+                  DiagnosticSession.event("device_info",mapOf(
+                      "manufacturer" to Build.MANUFACTURER,"model" to Build.MODEL,
+                      "android_sdk" to Build.VERSION.SDK_INT,
+                      "logical_processors" to Runtime.getRuntime().availableProcessors(),
+                      "sample_interval_ms" to 5000,"main_probe_interval_ms" to 1000))
+                  probe.start()
+              }
+              @Synchronized fun stop() {
+                  val probe=current
+                  current=null
+                  probe?.executor?.shutdownNow()
+              }
+              fun frame(elapsedMs:Long) {
+                  current?.let { it.frames.incrementAndGet(); it.frameTime.addAndGet(elapsedMs) }
+              }
+
+              private class Probe(private val context:Context) {
+                  val executor=Executors.newSingleThreadScheduledExecutor { task ->
+                      Thread(task,"CommanderPerfProbe").apply { isDaemon=true }
+                  }
+                  val frames=AtomicLong()
+                  val frameTime=AtomicLong()
+                  private val pending=AtomicLong()
+                  private val main=Handler(Looper.getMainLooper())
+                  private var lastSample=now()
+                  private var lastCpu=Process.getElapsedCpuTime()
+                  private var lastFrames=0L
+                  private var lastFrameTime=0L
+                  private var lastGc:Long?=null
+                  private var tick=0
+                  private val cores=Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+                  fun start() {
+                      executor.scheduleWithFixedDelay({
+                          if(current===this) {
+                              try {
+                                  heartbeat()
+                                  if(tick++ % 5 == 0) sample()
+                              } catch(e:Exception) {
+                                  if(current===this) DiagnosticSession.event("probe_error",mapOf("class" to e.javaClass.simpleName))
+                              }
+                          }
+                      },0,1,TimeUnit.SECONDS)
+                  }
+                  private fun heartbeat() {
+                      val stamp=now()
+                      if(pending.compareAndSet(0L,stamp)) {
+                          val accepted=main.post {
+                              if(current===this) {
+                                  DiagnosticSession.event("main_thread",mapOf("delay_ms" to (now()-stamp)))
+                              }
+                              pending.compareAndSet(stamp,0L)
+                          }
+                          if(!accepted) pending.compareAndSet(stamp,0L)
+                      }
+                  }
+                  private fun sample() {
+                      val t=now()
+                      val cpu=Process.getElapsedCpuTime()
+                      val elapsed=(t-lastSample).coerceAtLeast(1)
+                      val cpuDelta=(cpu-lastCpu).coerceAtLeast(0)
+                      val count=frames.get()
+                      val cost=frameTime.get()
+                      val countDelta=count-lastFrames
+                      val costDelta=cost-lastFrameTime
+                      val rt=Runtime.getRuntime()
+                      val am=context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                      val mem=ActivityManager.MemoryInfo()
+                      am.getMemoryInfo(mem)
+                      val pss=runCatching { Debug.getPss() }.getOrNull()
+                      val gc=runCatching { Debug.getRuntimeStat("art.gc.gc-count")?.toLongOrNull() }.getOrNull()
+                      val gcDelta=if(gc!=null && lastGc!=null) gc-lastGc!! else null
+                      val battery=runCatching { context.registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+                      val rawTemp=battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Int.MIN_VALUE)
+                      val temp=if(rawTemp!=null && rawTemp!=Int.MIN_VALUE) rawTemp/10.0 else null
+                      val thermal=if(Build.VERSION.SDK_INT>=29) runCatching {
+                          (context.getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus
+                      }.getOrNull() else null
+                      val queued=pending.get()
+                      val fields=mapOf(
+                          "sample_window_ms" to elapsed,
+                          "process_cpu_ms" to cpuDelta,
+                          "process_cpu_one_core_pct" to (100.0*cpuDelta/elapsed),
+                          "process_cpu_normalized_pct" to (100.0*cpuDelta/elapsed/cores),
+                          "java_heap_used_bytes" to (rt.totalMemory()-rt.freeMemory()),
+                          "java_heap_max_bytes" to rt.maxMemory(),
+                          "native_heap_allocated_bytes" to Debug.getNativeHeapAllocatedSize(),
+                          "process_pss_kb" to pss,
+                          "system_available_bytes" to mem.availMem,
+                          "system_total_bytes" to mem.totalMem,
+                          "system_low_memory" to mem.lowMemory,
+                          "gc_count_delta" to gcDelta,
+                          "battery_temperature_c" to temp,
+                          "thermal_status" to thermal,
+                          "capture_frames" to countDelta,
+                          "capture_fps" to (1000.0*countDelta/elapsed),
+                          "capture_mean_processing_ms" to if(countDelta>0) costDelta.toDouble()/countDelta else null,
+                          "main_pending_age_ms" to if(queued>0L) (now()-queued).coerceAtLeast(0L) else 0L)
+                      lastSample=t; lastCpu=cpu; lastFrames=count; lastFrameTime=cost; lastGc=gc
+                      if(current===this) DiagnosticSession.event("device_sample",fields)
+                  }
+              }
+          }
+          '''.lstrip())
+          edit(cap,'            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener','            val image = reader.acquireLatestImage() ?: return@setOnImageAvailableListener\n            val perfStart = com.yoyostudios.clashcompanion.api.LatencyDiagnostics.now()')
+          edit(cap,'                oldPrevious?.recycle()','                oldPrevious?.recycle()\n                com.yoyostudios.clashcompanion.api.PerformanceProbe.frame(com.yoyostudios.clashcompanion.api.LatencyDiagnostics.now()-perfStart)')
+          session=src/'api/DiagnosticSession.kt'
+          edit(session,'    @Synchronized fun start() {','    @Synchronized fun start(context:Context) {')
+          edit(session,'        active=true','        active=true\n        PerformanceProbe.start(context)')
+          edit(session,'        event("session_end")','        PerformanceProbe.stop()\n        event("session_end")')
+          edit(session,'"schema" to 1, "app_version" to "1.9"','"schema" to 2, "app_version" to "1.10"')
+          edit(overlay,'if(registry.active) registry.stop() else registry.start()','if(registry.active) registry.stop() else registry.start(context)')
+          print("Device performance samples enabled only during diagnostic recording.")
           print("Bounded session diagnostics and JSON export added.")
           print("Latency diagnostics added without changing decision or gesture timings.")
           print("Spanish main screen and simplified overlay added.")
@@ -676,11 +813,11 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
           mkdir -p ../dist
-          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.9.apk
-          sha256sum ../dist/Clash-Commander-v1.9.apk > ../dist/SHA256SUMS.txt
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.10.apk
+          sha256sum ../dist/Clash-Commander-v1.10.apk > ../dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Clash-Commander-v1.9
+          name: Clash-Commander-v1.10
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -692,6 +829,6 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum Clash-Commander-v1.9.apk > SHA256SUMS.txt
+          sha256sum Clash-Commander-v1.10.apk > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
-          gh release create clash-commander-v1.9 Clash-Commander-v1.9.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title "Clash Commander v1.9" --notes "Exportable latency session diagnostics; existing settings unchanged. Based on MIT-licensed Clash Commander by youssofal." --prerelease
+          gh release create clash-commander-v1.10 Clash-Commander-v1.10.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title "Clash Commander v1.10" --notes "Device resource and main-thread diagnostics; existing settings unchanged. Based on MIT-licensed Clash Commander by youssofal." --prerelease
