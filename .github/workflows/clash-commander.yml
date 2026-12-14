@@ -1,4 +1,4 @@
-name: Clash Commander Android v1.8
+name: Clash Commander Android v1.9
 on:
   push:
     branches: [clash-commander]
@@ -214,8 +214,8 @@ jobs:
                       .build()
                   val response = selectedClient.newCall(request).execute()''')
 
-          edit(gradle,'versionCode = 1','versionCode = 8')
-          edit(gradle,'versionName = "1.0"','versionName = "1.8"')
+          edit(gradle,'versionCode = 1','versionCode = 9')
+          edit(gradle,'versionName = "1.0"','versionName = "1.9"')
           gradle.write_text(re.sub(r'^\s*buildConfigField\("String", "GEMINI_API_KEY".*\n','\n',gradle.read_text(),flags=re.M))
           coach=src/'strategy/OpusCoach.kt'
           router=src/'command/CommandRouter.kt'
@@ -498,6 +498,140 @@ jobs:
                       }
                   })''')
           edit(overlay,'            handText = null','            handText = null\n            diagnosticsText = null')
+          (src/'api/DiagnosticSession.kt').write_text(r'''
+          package com.yoyostudios.clashcompanion.api
+
+          import android.content.ContentValues
+          import android.content.Context
+          import android.os.Build
+          import android.provider.MediaStore
+          import com.google.gson.GsonBuilder
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          object DiagnosticSession {
+              private const val MAX_EVENTS = 10000
+              private val events = mutableListOf<Map<String,Any?>>()
+              private var startedAt = 0L
+              private var startClock = 0L
+              private var endClock = 0L
+              private var dropped = 0
+              @Volatile var active = false
+                  private set
+
+              @Synchronized fun start() {
+                  if(active) return
+                  events.clear()
+                  dropped=0
+                  startedAt=System.currentTimeMillis()
+                  startClock=LatencyDiagnostics.now()
+                  endClock=0
+                  active=true
+                  event("session_start", mapOf("capture_service_present" to (com.yoyostudios.clashcompanion.capture.ScreenCaptureService.instance != null)))
+              }
+              @Synchronized fun stop() {
+                  if(!active) return
+                  event("session_end")
+                  endClock=LatencyDiagnostics.now()
+                  active=false
+              }
+              @Synchronized fun event(type:String, fields:Map<String,Any?> = emptyMap()) {
+                  if(!active) return
+                  if(events.size>=MAX_EVENTS) { dropped++; return }
+                  events.add(mapOf("type" to type, "offset_ms" to (LatencyDiagnostics.now()-startClock)) + fields)
+              }
+              @Synchronized fun status():String {
+                  val state=if(active) "Registrando" else if(startedAt==0L) "Sin registro" else "Finalizado"
+                  return "$state | "+events.size+" eventos"
+              }
+              private fun stats(values:List<Long>):Map<String,Any?> = if(values.isEmpty()) mapOf("count" to 0) else mapOf(
+                  "count" to values.size, "min_ms" to values.minOrNull(),
+                  "max_ms" to values.maxOrNull(), "mean_ms" to values.average(),
+                  "median_ms" to values.sorted()[values.size/2])
+              @Synchronized fun json():String? {
+                  if(startedAt==0L || active) return null
+                  val api=events.filter { it["type"]=="http" }
+                  val success=api.filter { ((it["http_code"] as? Int) ?: 0) in 200..299 && it["failure"]==false }
+                  return GsonBuilder().setPrettyPrinting().create().toJson(mapOf(
+                      "schema" to 1, "app_version" to "1.9",
+                      "started_at_epoch_ms" to startedAt, "duration_ms" to (endClock-startClock),
+                      "events_dropped" to dropped,
+                      "summary" to mapOf("http_calls" to api.size,"http_success" to success.size,
+                          "http_errors" to (api.size-success.size),
+                          "http_total" to stats(success.mapNotNull { it["total_ms"] as? Long }),
+                          "http_wait" to stats(success.mapNotNull { it["wait_ms"] as? Long }),
+                          "preparation" to stats(events.filter { it["type"]=="local" }.mapNotNull { it["prepare_ms"] as? Long }),
+                          "gesture" to stats(events.filter { it["type"]=="gesture" }.mapNotNull { it["elapsed_ms"] as? Long })),
+                      "events" to events.toList()))
+              }
+              fun export(context:Context):String {
+                  val data=json() ?: return "Finaliza el registro antes de exportar."
+                  val filename="Commander-Diagnostico-"+SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US).format(Date())+".json"
+                  if(Build.VERSION.SDK_INT<29) return "Exportación a Descargas disponible desde Android 10."
+                  val resolver=context.contentResolver
+                  val uri=resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,ContentValues().apply {
+                      put(MediaStore.MediaColumns.DISPLAY_NAME,filename)
+                      put(MediaStore.MediaColumns.MIME_TYPE,"application/json")
+                      put(MediaStore.MediaColumns.RELATIVE_PATH,"Download/Commander")
+                      put(MediaStore.MediaColumns.IS_PENDING,1)
+                  }) ?: error("No se pudo crear el archivo")
+                  try {
+                      val stream=resolver.openOutputStream(uri) ?: error("No se pudo abrir el archivo")
+                      stream.use { it.write(data.toByteArray(Charsets.UTF_8)) }
+                      resolver.update(uri,ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING,0) },null,null)
+                  } catch(e:Exception) {
+                      resolver.delete(uri,null,null)
+                      throw e
+                  }
+                  return "Guardado en Descargas/Commander: $filename"
+              }
+          }
+          '''.lstrip())
+          diag=src/'api/LatencyDiagnostics.kt'
+          edit(diag,'        Log.i("CommanderLatency",local)','        Log.i("CommanderLatency",local)\n        DiagnosticSession.event("local",mapOf("prepare_ms" to prep,"api_and_decode_ms" to api,"interpret_ms" to decision))')
+          edit(diag,'        Log.i("CommanderLatency",gesture)','        Log.i("CommanderLatency",gesture)\n        DiagnosticSession.event("gesture",mapOf("elapsed_ms" to elapsed,"result" to result))')
+          edit(diag,'        private fun publish(end:Long, result:String) {','''        private fun measured(a:Long,b:Long):Long? = if(a>0 && b>=a) b-a else null
+                            private fun publish(end:Long, result:String) {
+                                DiagnosticSession.event("http",mapOf("model" to model,"http_code" to code,
+                                    "failure" to !result.startsWith("HTTP "),"phase" to stage,"result" to result,
+                                    "total_ms" to measured(start,end),"dns_ms" to dns,"connection_ms" to connect,
+                                    "send_ms" to measured(sentStart,sentEnd),"wait_ms" to measured(sentEnd,headers),
+                                    "download_ms" to measured(headers,bodyEnd)))''')
+          cap=src/'capture/ScreenCaptureService.kt'
+          edit(cap,'                Log.i(TAG, "MediaProjection stopped by system")','                com.yoyostudios.clashcompanion.api.DiagnosticSession.event("capture_interrupted")\n                Log.i(TAG, "MediaProjection stopped by system")')
+          edit(cap,'        startCapture()\n        return START_NOT_STICKY','        startCapture()\n        com.yoyostudios.clashcompanion.api.DiagnosticSession.event("capture_started")\n        return START_NOT_STICKY')
+          edit(cap,'                Log.e(TAG, "ScreenCapture frame error: '+chr(36)+'{e.message}")','                com.yoyostudios.clashcompanion.api.DiagnosticSession.event("capture_error",mapOf("class" to e.javaClass.simpleName))\n                Log.e(TAG, "ScreenCapture frame error: '+chr(36)+'{e.message}")')
+          edit(cap,'        super.onDestroy()\n        virtualDisplay?.release()','        super.onDestroy()\n        com.yoyostudios.clashcompanion.api.DiagnosticSession.event("capture_destroyed")\n        virtualDisplay?.release()')
+          edit(overlay,'        layout.addView(buttonRow)','''        layout.addView(buttonRow)
+                  val registry = com.yoyostudios.clashcompanion.api.DiagnosticSession
+                  val registerRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+                  val record = Button(context).apply {
+                      text = if(registry.active) "Finalizar registro" else "Iniciar registro"
+                      textSize = 11f
+                      setOnClickListener {
+                          if(registry.active) registry.stop() else registry.start()
+                          text = if(registry.active) "Finalizar registro" else "Iniciar registro"
+                          android.widget.Toast.makeText(context,registry.status(),android.widget.Toast.LENGTH_SHORT).show()
+                      }
+                  }
+                  registerRow.addView(record)
+                  registerRow.addView(Button(context).apply {
+                      text = "Exportar JSON"
+                      textSize = 11f
+                      setOnClickListener {
+                          val result=try { registry.export(context) } catch(e:Exception) { "Error de exportación: "+e.javaClass.simpleName }
+                          android.widget.Toast.makeText(context,result,android.widget.Toast.LENGTH_LONG).show()
+                      }
+                  })
+                  layout.addView(registerRow)''')
+          edit(screen,'            CrCrown(size = 52.dp)','''            CrCrown(size = 52.dp)
+                      androidx.compose.material3.Button(onClick = {
+                          val registry=com.yoyostudios.clashcompanion.api.DiagnosticSession
+                          val result=try { registry.export(activity) } catch(e:Exception) { "Error de exportación: "+e.javaClass.simpleName }
+                          android.widget.Toast.makeText(activity,result,android.widget.Toast.LENGTH_LONG).show()
+                      }) { androidx.compose.material3.Text("Exportar diagnóstico") }''')
+          print("Bounded session diagnostics and JSON export added.")
           print("Latency diagnostics added without changing decision or gesture timings.")
           print("Spanish main screen and simplified overlay added.")
           print("Gemini strategy and request counter configured; no credentials embedded.")
@@ -542,11 +676,11 @@ jobs:
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
           mkdir -p ../dist
-          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.8.apk
-          sha256sum ../dist/Clash-Commander-v1.8.apk > ../dist/SHA256SUMS.txt
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.9.apk
+          sha256sum ../dist/Clash-Commander-v1.9.apk > ../dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: Clash-Commander-v1.8
+          name: Clash-Commander-v1.9
           path: dist/
           if-no-files-found: error
           retention-days: 14
@@ -558,6 +692,6 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum Clash-Commander-v1.8.apk > SHA256SUMS.txt
+          sha256sum Clash-Commander-v1.9.apk > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
-          gh release create clash-commander-v1.8 Clash-Commander-v1.8.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title "Clash Commander v1.8" --notes "HTTP phase and local latency diagnostics; existing settings unchanged. Based on MIT-licensed Clash Commander by youssofal." --prerelease
+          gh release create clash-commander-v1.9 Clash-Commander-v1.9.apk SHA256SUMS.txt --target "$GITHUB_SHA" --title "Clash Commander v1.9" --notes "Exportable latency session diagnostics; existing settings unchanged. Based on MIT-licensed Clash Commander by youssofal." --prerelease
