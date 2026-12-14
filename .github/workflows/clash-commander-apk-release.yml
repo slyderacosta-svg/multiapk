@@ -1,0 +1,27 @@
+name: Publish Clash Commander v1.6 APK
+on:
+  push:
+    branches: [clash-commander]
+    paths: ['.github/workflows/clash-commander-apk-release.yml']
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Clash-Commander-v1.6
+          run-id: 49226080338
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Verify and publish existing APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -c SHA256SUMS.txt
+          gh release create clash-commander-v1.6 Clash-Commander-v1.6.apk SHA256SUMS.txt --target 806112ca96fe2ef9a26697dc70bc74a689571cd3 --title "Clash Commander v1.6" --notes "Existing Android test build, direct APK download. Based on MIT-licensed Clash Commander by youssofal." --prerelease
