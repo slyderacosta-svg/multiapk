@@ -8,6 +8,7 @@ from PySide6.QtGui import QImage,QPixmap
 from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,
     QPushButton,QLabel,QFileDialog,QSpinBox,QPlainTextEdit,QMessageBox)
 from core import Detection,Tracker,Elixir,History,read_annotations,update_elixir
+from catalog import Catalog
 
 ROOT=Path(__file__).resolve().parent
 DATA=ROOT/"data"
@@ -24,6 +25,7 @@ class Worker(QThread):
         cap=None; store=None; sid=None
         try:
             annotations=read_annotations(self.annotations)
+            catalog=Catalog.from_cache(DATA/"catalog.json")
             detector=None
             if self.manifest:
                 from vision import Detector
@@ -51,7 +53,7 @@ class Worker(QThread):
                 else: detections=[]
                 tracked=tr.update(detections,t)
                 ms=(time.perf_counter()-clock)*1000; lat.append(ms)
-                values,issues=update_elixir(states,row,t)
+                values,issues=update_elixir(states,row,t,catalog)
                 warnings.extend(issues)
                 for event in row.get("plays",[]):
                     side,label=event["side"],event["label"]
@@ -84,6 +86,7 @@ class Worker(QThread):
                         p95_ms=sorted_lat[min(len(lat)-1,int(.95*len(lat)))] if lat else None,
                         peak_sampled_rss_mib=peak/1024**2,cpu_process_pct_mean=sum(cpu)/len(cpu) if cpu else None,
                         threads=self.threads,model=detector.name if detector else "annotations",
+                        catalog=catalog.metadata if catalog else None,
                         warnings=warnings[:100],prediction=predictions)
             (DATA/f"report-{sid}.json").write_text(json.dumps(report,indent=2,ensure_ascii=False),encoding="utf-8")
             self.report.emit(json.dumps(report,indent=2,ensure_ascii=False))
@@ -96,7 +99,7 @@ class Worker(QThread):
 
 class Window(QMainWindow):
     def __init__(self):
-        super().__init__(); self.setWindowTitle("Nami Royal PC | v0.1")
+        super().__init__(); self.setWindowTitle("Nami Royal PC | v0.2")
         self.resize(1080,760); self.paths={"video":"","manifest":"","annotations":""}; self.worker=None
         root=QWidget(); self.setCentralWidget(root); layout=QVBoxLayout(root)
         bar=QHBoxLayout(); layout.addLayout(bar)
@@ -105,6 +108,8 @@ class Window(QMainWindow):
             ("manifest","Modelo ONNX","JSON (*.json)"),("annotations","Anotaciones","JSON (*.json)")]:
             btn=QPushButton(name); btn.clicked.connect(lambda checked=False,k=key,f=filter_:self.choose(k,f)); bar.addWidget(btn)
             self.buttons.append(btn)
+        demo=QPushButton("Demo sintetica"); demo.clicked.connect(self.load_demo); bar.addWidget(demo)
+        self.buttons.append(demo)
         bar.addWidget(QLabel("Hilos CPU"))
         self.threads=QSpinBox(); self.threads.setRange(1,32); self.threads.setValue(12); bar.addWidget(self.threads)
         self.start=QPushButton("Analizar"); self.start.clicked.connect(self.run_analysis); bar.addWidget(self.start)
@@ -118,6 +123,14 @@ class Window(QMainWindow):
         file,_=QFileDialog.getOpenFileName(self,key,"",filter_)
         if file: self.paths[key]=file
         self.files.setText(" | ".join(f"{k}: {Path(v).name if v else '—'}" for k,v in self.paths.items()))
+    def load_demo(self):
+        try:
+            from demo import make_demo
+            video, annotations=make_demo(DATA)
+            self.paths={"video":str(video),"manifest":"","annotations":str(annotations)}
+            self.files.setText("Demo sintetica: datos ficticios; no valida precision real.")
+        except Exception as exc:
+            QMessageBox.warning(self,"Demo",str(exc))
     def run_analysis(self):
         if not self.paths["video"] or not (self.paths["manifest"] or self.paths["annotations"]):
             QMessageBox.warning(self,"Faltan datos","Selecciona video y modelo o anotaciones."); return

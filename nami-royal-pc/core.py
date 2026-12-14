@@ -147,7 +147,7 @@ class History:
                 "method":"empirical transitions; not calibrated"}
     def close(self): self.db.close()
 
-def update_elixir(states,row,t):
+def update_elixir(states,row,t,catalog=None):
     """No automatic spending from troop appearances; summoned units are not plays."""
     problems=[]
     for side in ("self","enemy"):
@@ -159,9 +159,20 @@ def update_elixir(states,row,t):
         else: st.advance(t,float(rates[0]),float(rates[1]))
         for event in row.get("plays",[]):
             if event["side"]==side:
-                cost=event["cost"]
+                cost=event.get("cost")
+                if cost is None and catalog is not None:
+                    cost=catalog.cost(event["label"])
+                if cost is None:
+                    st.low=0.
+                    problems.append(side+": unknown cost "+event["label"])
+                    continue
                 lo,hi=cost if isinstance(cost,list) else (cost,cost)
                 if not st.spend(float(lo),float(hi)): problems.append(side+": inconsistent spend")
+        for income in row.get("income",[]):
+            if income["side"]==side:
+                lo,hi=income["amount"] if isinstance(income["amount"],list) else (income["amount"],income["amount"])
+                if not 0<=lo<=hi: raise ValueError("Invalid income")
+                st.low=min(st.capacity,st.low+lo); st.high=min(st.capacity,st.high+hi)
         obs=row.get("elixir",{}).get(side)
         if obs is not None:
             if isinstance(obs,dict): st.observe(float(obs["value"]),float(obs.get("error",0)))

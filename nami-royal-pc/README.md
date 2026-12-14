@@ -1,4 +1,4 @@
-# Nami Royal PC v0.1 — motor local
+# Nami Royal PC v0.2 — motor local
 Windows 10/11 x64, Python 3.11. Abrir PowerShell en esta carpeta y ejecutar:
 `powershell -ExecutionPolicy Bypass -File .\install.ps1`
 Instala dependencias, ejecuta pruebas y abre la interfaz. No requiere Gemini.
@@ -12,3 +12,6 @@ Instala dependencias, ejecuta pruebas y abre la interfaz. No requiere Gemini.
 KataCR https://github.com/wty-yy/KataCR (revisar pesos, etiquetas, licencia y exportación CPU). API oficial https://developer.clashroyale.com/ para estadísticas históricas, no fotogramas o tiempos precisos de jugadas. Datos visuales requieren grabaciones y anotaciones con procedencia.
 ## Estado
 Primera implementación de escritorio; falta integrar modelos reales, OCR de elixir, identificación automática de jugadas, entrenamiento especializado y pruebas en Windows físico. No incluye integración de emulador ni teléfono. Pruebas sintéticas verifican lógica, no precisión visual.
+
+## v0.2
+Installer detects Python 3.11 x64, installs via WinGet if needed, reuses venv and catalog. Optional -DownloadQwen8B installs Ollama if needed and pulls Qwen3:8b without running it. Not a specialized model. Catalog has SHA256 and retrieval time; historical data (2023), not guaranteed current. Costs used for annotated plays without explicit cost. Mirror and unknown costs stay uncertain. Annotated income supported. GUI synthetic demo exercises pipeline without weights. Hardware report data/hardware-benchmark.json. Isolated detector speed: .venv\Scripts\python.exe benchmark.py --manifest PATH --threads 12. Compare 6, 8, 4. No weights automatically downloaded: KataCR dual YOLOv8 x2 checkpoints need validated export and exact labels. No game integration.
