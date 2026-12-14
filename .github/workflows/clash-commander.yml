@@ -188,9 +188,40 @@ jobs:
           gradle.write_text(re.sub(r'^\s*buildConfigField\("String", "GEMINI_API_KEY".*\n','\n',gradle.read_text(),flags=re.M))
           print("Runtime Gemini configuration added; no credentials embedded.")
           PY
-      - name: Download original voice models
+      - name: Restore models and native libraries from official v1.1 APK
         working-directory: commander
-        run: bash scripts/bootstrap_sherpa_deps.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --connect-timeout 20 -o "$RUNNER_TEMP/commander-original.apk" https://github.com/youssofal/Clash-Commander/releases/download/v1.0.0/clash-commander-v1.1.apk
+          python3 - "$RUNNER_TEMP/commander-original.apk" <<'PY'
+          from pathlib import Path
+          import zipfile, shutil, sys
+          root=Path('app/src/main')
+          sub='sherpa-onnx-zipformer-en-2023-04-01'
+          required=['assets/silero_vad.onnx','assets/card_classifier.ptl','assets/card_classes.json'] + ['assets/'+sub+'/'+x for x in ['encoder-epoch-99-avg-1.int8.onnx','decoder-epoch-99-avg-1.int8.onnx','joiner-epoch-99-avg-1.int8.onnx','tokens.txt','bpe.vocab']]
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              names=set(apk.namelist())
+              for name in sorted(names):
+                  if name.endswith('/'):
+                      continue
+                  if name.startswith('assets/'+sub+'/') or name in required:
+                      out=root/name
+                  elif name.startswith('lib/arm64-v8a/') and Path(name).name.startswith(('libsherpa-onnx','libonnxruntime')) and name.endswith('.so'):
+                      out=root/'jniLibs'/'arm64-v8a'/Path(name).name
+                  else:
+                      continue
+                  out.parent.mkdir(parents=True, exist_ok=True)
+                  with apk.open(name) as source, out.open('wb') as target:
+                      shutil.copyfileobj(source,target)
+                  print(out, out.stat().st_size)
+              for name in required:
+                  assert (root/name).is_file() and (root/name).stat().st_size>0, 'Missing model asset: '+name
+              for lib in ['libonnxruntime.so','libsherpa-onnx-jni.so']:
+                  path=root/'jniLibs'/'arm64-v8a'/lib
+                  assert path.is_file() and path.stat().st_size>0, 'Missing native library: '+lib
+          print('All required model assets and core ARM64 JNI libraries verified')
+          PY
       - name: Build APK
         working-directory: commander
         run: |
