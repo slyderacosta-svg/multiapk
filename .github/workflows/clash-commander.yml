@@ -1,0 +1,197 @@
+name: Clash Commander Android v1.2
+on:
+  push:
+    branches: [clash-commander]
+    paths: ['.github/workflows/clash-commander.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out original MIT project
+        run: |
+          git clone https://github.com/youssofal/Clash-Commander.git commander
+          git -C commander checkout --detach d627a26f5b6ac2d0c85f7b4a3cd25da9cceb0cc2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Add private Gemini configuration
+        working-directory: commander
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          src = Path('app/src/main/java/com/yoyostudios/clashcompanion')
+          main=src/'MainActivity.kt'
+          screen=src/'ui/screens/MainScreen.kt'
+          gem=src/'api/GeminiClient.kt'
+          gradle=Path('app/build.gradle.kts')
+          def edit(path, old, new, expected=1):
+              data=path.read_text()
+              assert data.count(old)==expected, (path, old, data.count(old))
+              path.write_text(data.replace(old,new))
+          (src/'api/GeminiSettings.kt').write_text(r'''
+          package com.yoyostudios.clashcompanion.api
+          import android.content.Context
+          import android.security.keystore.KeyGenParameterSpec
+          import android.security.keystore.KeyProperties
+          import android.util.AtomicFile
+          import java.io.File
+          import java.security.KeyStore
+          import javax.crypto.Cipher
+          import javax.crypto.KeyGenerator
+          import javax.crypto.SecretKey
+          import javax.crypto.spec.GCMParameterSpec
+
+          object GeminiSettings {
+              private const val ALIAS = "commander_gemini_v12"
+              private lateinit var context: Context
+              @Volatile var apiKey = ""
+                  private set
+              @Volatile var model = "gemini-flash-latest"
+                  private set
+              private val prefs get() = context.getSharedPreferences("gemini_config", Context.MODE_PRIVATE)
+              private val file get() = File(context.noBackupFilesDir, "gemini.enc")
+              private fun key(): SecretKey {
+                  val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                  (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+                  return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES,"AndroidKeyStore").apply {
+                      init(KeyGenParameterSpec.Builder(ALIAS,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                          .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                          .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+                  }.generateKey()
+              }
+              @Synchronized fun init(c: Context) {
+                  context=c.applicationContext
+                  model=prefs.getString("model","gemini-flash-latest") ?: "gemini-flash-latest"
+                  apiKey=try {
+                      if (!file.exists()) "" else {
+                          val b=AtomicFile(file).readFully()
+                          val n=b[0].toInt() and 255
+                          require(n in 12..16 && b.size>n+1)
+                          val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+                          cipher.init(Cipher.DECRYPT_MODE,key(),GCMParameterSpec(128,b.copyOfRange(1,n+1)))
+                          cipher.doFinal(b.copyOfRange(n+1,b.size)).toString(Charsets.UTF_8)
+                      }
+                  } catch (_: Exception) { "" }
+              }
+              @Synchronized fun save(value:String, selected:String) {
+                  require(selected.matches(Regex("[A-Za-z0-9._-]+")))
+                  val clean=value.trim()
+                  if(clean.isEmpty()) AtomicFile(file).delete() else {
+                      val cipher=Cipher.getInstance("AES/GCM/NoPadding")
+                      cipher.init(Cipher.ENCRYPT_MODE,key())
+                      val iv=cipher.iv
+                      val data=byteArrayOf(iv.size.toByte())+iv+cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
+                      val atomic=AtomicFile(file)
+                      val stream=atomic.startWrite()
+                      try { stream.write(data); atomic.finishWrite(stream) }
+                      catch(e:Exception) { atomic.failWrite(stream); throw e }
+                  }
+                  check(prefs.edit().putString("model",selected).commit())
+                  model=selected
+                  apiKey=clean
+              }
+              private fun today()=java.text.SimpleDateFormat("yyyy-MM-dd",java.util.Locale.US).format(java.util.Date())
+              @Synchronized fun count():Int=if(prefs.getString("day","")==today()) prefs.getInt("count",0) else 0
+              @Synchronized fun record() {
+                  if(::context.isInitialized) prefs.edit().putString("day",today()).putInt("count",count()+1).apply()
+              }
+          }
+          '''.lstrip())
+          ui=r'''
+              fun openGeminiSettings() {
+                  val settings=com.yoyostudios.clashcompanion.api.GeminiSettings
+                  val form=android.widget.LinearLayout(this).apply {
+                      orientation=android.widget.LinearLayout.VERTICAL
+                      setPadding(48,16,48,16)
+                  }
+                  val key=android.widget.EditText(this).apply {
+                      hint="Clave API de Gemini"
+                      inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                      setSingleLine(true)
+                      setText(settings.apiKey)
+                  }
+                  val model=android.widget.EditText(this).apply {
+                      hint="Modelo Gemini"
+                      setSingleLine(true)
+                      setText(settings.model)
+                  }
+                  val status=android.widget.TextView(this).apply { text="Solicitudes hoy: "+settings.count() }
+                  form.addView(key); form.addView(model); form.addView(status)
+                  val dialog=android.app.AlertDialog.Builder(this).setTitle("Configurar Gemini")
+                      .setView(form).setPositiveButton("Guardar",null)
+                      .setNeutralButton("Probar",null).setNegativeButton("Cerrar",null).create()
+                  dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                  dialog.show()
+                  dialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                  fun save():Boolean=try {
+                      settings.save(key.text.toString(),model.text.toString().trim()); true
+                  } catch(_:Exception) { status.text="No se pudo guardar. Revisa el modelo."; false }
+                  dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                      if(save()) dialog.dismiss()
+                  }
+                  dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                      if(key.text.isBlank()) status.text="Introduce una clave" else if(save()) {
+                          val button=dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)
+                          button.isEnabled=false
+                          status.text="Probando..."
+                          scope.launch {
+                              try {
+                                  val answer=com.yoyostudios.clashcompanion.api.GeminiClient.chat("Responde brevemente","Responde OK",128,false)
+                                  status.text=if(answer.isNotBlank()) "Conexión correcta. Solicitudes: "+settings.count() else "Respuesta vacía"
+                              } catch(e:kotlinx.coroutines.CancellationException) { throw e }
+                              catch(_:Exception) { status.text="Error. Revisa clave, modelo, conexión y cuota." }
+                              finally { button.isEnabled=true }
+                          }
+                      }
+                  }
+              }
+
+          '''
+          edit(main,'super.onCreate(savedInstanceState)','super.onCreate(savedInstanceState)\n        com.yoyostudios.clashcompanion.api.GeminiSettings.init(this)')
+          edit(main,'    override fun onNewIntent(intent: Intent) {',ui+'    override fun onNewIntent(intent: Intent) {')
+          edit(screen,'            CrCrown(size = 52.dp)','            CrCrown(size = 52.dp)\n            androidx.compose.material3.Button(onClick = { activity.openGeminiSettings() }) { androidx.compose.material3.Text("Configurar Gemini") }')
+          for p in src.rglob('*.kt'):
+              s=p.read_text()
+              if 'BuildConfig.GEMINI_API_KEY' in s:
+                  p.write_text(s.replace('BuildConfig.GEMINI_API_KEY','com.yoyostudios.clashcompanion.api.GeminiSettings.apiKey'))
+          edit(gem,'private const val MODEL = "gemini-3-flash-preview"','private val MODEL: String get() = GeminiSettings.model')
+          edit(gem,'GEMINI_API_KEY not set in local.properties','Configura Gemini en la aplicación',2)
+          edit(gem,'$BASE_URL/$MODEL:generateContent?key=$apiKey','$BASE_URL/$MODEL:generateContent')
+          edit(gem,'.addHeader("content-type", "application/json")','.addHeader("content-type", "application/json")\n            .addHeader("x-goog-api-key", apiKey)')
+          edit(gem,'val response = client.newCall(request).execute()','GeminiSettings.record()\n        val response = client.newCall(request).execute()')
+          # Keep the model configurable; do not send model-specific thinking settings.
+          edit(gem,'                add("thinkingConfig", JsonObject().apply {\n                    addProperty("thinkingLevel", "minimal")\n                })\n','')
+          edit(gem,'Log.e(TAG, "GEMINI: Error ${response.code}: ${responseBody.take(300)}")','Log.e(TAG, "GEMINI: Error ${response.code}")')
+          edit(gem,'throw RuntimeException("Gemini API error ${response.code}: ${responseBody.take(200)}")','throw RuntimeException("Gemini API error ${response.code}")')
+          edit(gradle,'versionCode = 1','versionCode = 2')
+          edit(gradle,'versionName = "1.0"','versionName = "1.2"')
+          gradle.write_text(re.sub(r'^\s*buildConfigField\("String", "GEMINI_API_KEY".*\n','\n',gradle.read_text(),flags=re.M))
+          print("Runtime Gemini configuration added; no credentials embedded.")
+          PY
+      - name: Download original voice models
+        working-directory: commander
+        run: bash scripts/bootstrap_sherpa_deps.sh
+      - name: Build APK
+        working-directory: commander
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+          mkdir -p ../dist
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist/Clash-Commander-v1.2.apk
+          sha256sum ../dist/Clash-Commander-v1.2.apk > ../dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Clash-Commander-v1.2
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
